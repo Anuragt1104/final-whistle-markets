@@ -6,18 +6,23 @@ import type {
   MarketStatus,
   MarketTemplate,
   Outcome,
+  PricePoint,
   Predicate,
   SettlementReceipt,
 } from "./types";
+
+export type FixtureCategory = "upcoming" | "live" | "finished";
 
 export interface MarketSummaryDTO {
   marketId: string;
   title: string;
   template: MarketTemplate;
   status: MarketStatus;
-  totalPool: number;
   outcomes: Outcome[];
-  impliedProbs: Record<string, number>;
+  prices: Record<string, number>; // outcome id -> price in [0,1]
+  volume: number; // base units
+  change: Record<string, number>; // outcome id -> price delta since history start
+  tradable: boolean;
   winningOutcome?: string;
 }
 
@@ -25,15 +30,16 @@ export interface MarketDTO extends MarketSummaryDTO {
   fixtureId: string;
   ruleText: string;
   predicate: Predicate;
-  pools: Record<string, number>;
+  b: number;
   escrowAddress: string;
   lockTime: number;
-  entryOpen: boolean;
+  history: PricePoint[];
   settlementReceiptId?: string;
   fixture: {
     homeTeam: string;
     awayTeam: string;
     status: string;
+    category: FixtureCategory;
     minute: number;
     score: { home: number; away: number };
   };
@@ -49,6 +55,7 @@ export interface FixtureDTO {
   awayTeamId: number;
   kickoffTime: number;
   status: string;
+  category: FixtureCategory;
   minute: number;
   gameState: number;
   gameStateLabel: string;
@@ -59,6 +66,7 @@ export interface FixtureDTO {
   txlineSource: "replay" | "live";
   lastSeq: number;
   markets: MarketSummaryDTO[];
+  totalVolume: number;
 }
 
 export interface PositionDTO {
@@ -70,11 +78,26 @@ export interface PositionDTO {
   wallet: string;
   outcome: string;
   outcomeLabel: string;
-  amount: number;
+  shares: number;
+  costBasis: number; // base units
+  currentPrice: number; // [0,1]
+  currentValue: number; // base units (shares * price, or payout if settled)
+  pnl: number; // base units
   claimStatus: ClaimStatus;
   payout?: number;
   claimTx?: string;
+  marketStatus: MarketStatus;
+  winningOutcome?: string;
   createdAt: number;
+}
+
+export interface PortfolioDTO {
+  wallet: string;
+  balance: number; // base units
+  positions: PositionDTO[];
+  positionsValue: number;
+  totalPnl: number;
+  netWorth: number; // balance + positionsValue
 }
 
 export interface KeeperItemDTO {
@@ -127,4 +150,6 @@ export interface SourceStatusDTO {
   fwmProgramId: string;
   cluster: string;
   appVersion: string;
+  liveLoading: boolean;
+  liveError: string | null;
 }

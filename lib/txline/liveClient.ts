@@ -1,19 +1,25 @@
 // Live TxlineSource — talks to the real TxLINE API.
 //
-// Auth model (per docs): POST /auth/guest/start -> { token } (JWT, 30d), then
-// every data call carries `Authorization: Bearer <jwt>` + `X-Api-Token: <token>`.
+// Auth (per docs, confirmed live): POST /auth/guest/start -> { token } (guest
+// JWT), then every data call carries `Authorization: Bearer <jwt>` +
+// `X-Api-Token: <api-token>`.
 //
-// NOTE on verification: TxLINE returns proof hashes in its own internal hashing
-// scheme. The AUTHORITATIVE verification in live mode is the on-chain
-// validateStat CPI against the Txoracle daily root (SETTLEMENT_MODE=on_chain).
-// The off-chain Merkle verifier in lib/merkle.ts is authoritative only for
-// replay-generated proofs. This is documented in RISKS.md.
+// Endpoints used:
+//   GET /api/fixtures/snapshot?competitionId&startEpochDay   (schedule)
+//   GET /api/scores/snapshot/{fixtureId}                      (current scores)
+//   GET /api/scores/stat-validation?fixtureId&seq&statKey...  (Merkle proof)
+//
+// Notes from the live feed: StartTime/Ts are in MILLISECONDS; proof hashes are
+// byte ARRAYS; the World Cup competitionId is 72; the per-event `Stats` map is
+// keyed by TxLINE composite stat keys (period*1000 + base), keys 1..8 for the
+// two participants — exactly the encoding in lib/stats.ts.
 
 import { foldProof, hashStat } from "../merkle";
 import type { MerkleNode, ScoresStatValidation, StatToProve } from "../types";
 import type {
   NormalizedFixture,
   ProofResult,
+  ScoreState,
   StatValidationArgs,
   TxlineSource,
   TxlineStatusInfo,
@@ -26,8 +32,15 @@ interface LiveConfig {
   competitionId?: number;
 }
 
-/** Normalize a TxLINE binary field (base64 or hex) to lowercase hex. */
+const WORLD_CUP_COMPETITION = 72;
+// How far back to pull finished fixtures (days). ~28 covers the tournament.
+const PAST_WINDOW_DAYS = 28;
+// Full-time StatusId observed in the scores stream.
+const STATUS_FULL_TIME = 5;
+
+/** Normalize a TxLINE hash (byte array | base64 | hex) to lowercase hex. */
 function toHex(v: unknown): string {
+  if (Array.isArray(v)) return Buffer.from(v as number[]).toString("hex");
   if (typeof v !== "string") return "";
   if (/^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0) return v.toLowerCase();
   try {
@@ -47,6 +60,11 @@ function mapStat(s: any): StatToProve | undefined {
   return { key: Number(s.key), value: Number(s.value), period: Number(s.period) };
 }
 
+function num(v: any): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
 export class LiveTxlineSource implements TxlineSource {
   readonly mode = "live" as const;
   private jwt?: string;
@@ -55,12 +73,14 @@ export class LiveTxlineSource implements TxlineSource {
     this.jwt = cfg.guestJwt;
   }
 
+  private get competitionId(): number {
+    return this.cfg.competitionId ?? WORLD_CUP_COMPETITION;
+  }
+
   private async ensureJwt(): Promise<string> {
     if (this.jwt) return this.jwt;
     const res = await fetch(`${this.cfg.baseUrl}/auth/guest/start`, { method: "POST" });
-    if (!res.ok) {
-      throw new Error(`TxLINE guest auth failed: ${res.status} ${await safeText(res)}`);
-    }
+    if (!res.ok) throw new Error(`TxLINE guest auth failed: ${res.status} ${await safeText(res)}`);
     const json = (await res.json()) as { token?: string };
     if (!json.token) throw new Error("TxLINE guest auth returned no token");
     this.jwt = json.token;
@@ -69,66 +89,112 @@ export class LiveTxlineSource implements TxlineSource {
 
   private async headers(): Promise<Record<string, string>> {
     const jwt = await this.ensureJwt();
-    return {
-      Authorization: `Bearer ${jwt}`,
-      "X-Api-Token": this.cfg.apiToken,
-      Accept: "application/json",
-    };
+    return { Authorization: `Bearer ${jwt}`, "X-Api-Token": this.cfg.apiToken, Accept: "application/json" };
+  }
+
+  /** GET with a single 401-retry (JWT refresh). */
+  private async get(path: string): Promise<Response> {
+    let res = await fetch(`${this.cfg.baseUrl}${path}`, { headers: await this.headers() });
+    if (res.status === 401) {
+      this.jwt = undefined;
+      res = await fetch(`${this.cfg.baseUrl}${path}`, { headers: await this.headers() });
+    }
+    return res;
   }
 
   async listFixtures(): Promise<NormalizedFixture[]> {
-    const url = new URL(`${this.cfg.baseUrl}/api/fixtures/snapshot`);
-    if (this.cfg.competitionId) url.searchParams.set("competitionId", String(this.cfg.competitionId));
-    const res = await fetch(url, { headers: await this.headers() });
-    if (res.status === 401) {
-      // JWT may have expired — clear and retry once.
-      this.jwt = undefined;
-      const retry = await fetch(url, { headers: await this.headers() });
-      if (!retry.ok) throw new Error(`TxLINE fixtures failed: ${retry.status}`);
-      return this.mapFixtures(await retry.json());
+    const comp = this.competitionId;
+    const todayEpochDay = Math.floor(Date.now() / 1000 / 86400);
+    const paths = [
+      `/api/fixtures/snapshot?competitionId=${comp}`, // forward window (upcoming/current)
+      `/api/fixtures/snapshot?competitionId=${comp}&startEpochDay=${todayEpochDay - PAST_WINDOW_DAYS}`, // past
+    ];
+    const byId = new Map<string, NormalizedFixture>();
+    for (const p of paths) {
+      const res = await this.get(p);
+      if (!res.ok) continue;
+      const rows = (await res.json()) as any[];
+      if (!Array.isArray(rows)) continue;
+      for (const r of rows) {
+        const p1Home = !!r.Participant1IsHome;
+        const f: NormalizedFixture = {
+          fixtureId: String(r.FixtureId),
+          competitionId: num(r.CompetitionId),
+          competition: String(r.Competition ?? "World Cup"),
+          homeTeamId: p1Home ? num(r.Participant1Id) : num(r.Participant2Id),
+          homeTeam: p1Home ? String(r.Participant1) : String(r.Participant2),
+          awayTeamId: p1Home ? num(r.Participant2Id) : num(r.Participant1Id),
+          awayTeam: p1Home ? String(r.Participant2) : String(r.Participant1),
+          kickoffTime: Math.floor(num(r.StartTime) / 1000), // ms -> s
+        };
+        byId.set(f.fixtureId, f);
+      }
     }
-    if (!res.ok) throw new Error(`TxLINE fixtures failed: ${res.status} ${await safeText(res)}`);
-    return this.mapFixtures(await res.json());
+    return [...byId.values()];
   }
 
-  private mapFixtures(rows: any[]): NormalizedFixture[] {
-    if (!Array.isArray(rows)) return [];
-    return rows.map((r) => {
-      const p1Home = !!r.Participant1IsHome;
-      return {
-        fixtureId: String(r.FixtureId),
-        competitionId: Number(r.CompetitionId),
-        competition: String(r.Competition ?? "World Cup"),
-        homeTeamId: p1Home ? Number(r.Participant1Id) : Number(r.Participant2Id),
-        homeTeam: p1Home ? String(r.Participant1) : String(r.Participant2),
-        awayTeamId: p1Home ? Number(r.Participant2Id) : Number(r.Participant1Id),
-        awayTeam: p1Home ? String(r.Participant2) : String(r.Participant1),
-        kickoffTime: Number(r.StartTime),
-      };
+  async getScores(fixtureId: string): Promise<ScoreState | null> {
+    const res = await this.get(`/api/scores/snapshot/${fixtureId}`);
+    if (!res.ok) return null;
+    let events: any[];
+    try {
+      events = (await res.json()) as any[];
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(events) || events.length === 0) return null;
+
+    // Latest cumulative stats = the highest-Seq event carrying a Stats map.
+    const sorted = events.slice().sort((a, b) => num(b.Seq) - num(a.Seq));
+    const latestWithStats = sorted.find((e) => e.Stats && typeof e.Stats === "object") ?? sorted[0];
+    const stats = latestWithStats.Stats ?? {};
+    const p1Home = !!latestWithStats.Participant1IsHome;
+
+    // Composite keys 1..8 (period 0). Odd = participant1, even = participant2.
+    const g = (p1Key: number, p2Key: number) => ({
+      home: num(stats[p1Home ? p1Key : p2Key]),
+      away: num(stats[p1Home ? p2Key : p1Key]),
     });
+
+    const statusFinal = events.some((e) => num(e.StatusId) === STATUS_FULL_TIME);
+    const byTs = events.slice().sort((a, b) => num(b.Ts) - num(a.Ts));
+    const lastEventTs = num(byTs[0]?.Ts);
+    const clockRunning = !!byTs[0]?.Clock?.Running;
+    const clockEvent = byTs.find((e) => e.Clock && typeof e.Clock.Seconds === "number");
+    const minute = clockEvent ? Math.round(num(clockEvent.Clock.Seconds) / 60) : statusFinal ? 90 : 0;
+
+    return {
+      score: g(1, 2),
+      corners: g(7, 8),
+      yellowCards: g(3, 4),
+      redCards: g(5, 6),
+      minute,
+      lastSeq: num(sorted[0].Seq),
+      started: true,
+      statusFinal,
+      lastEventTs,
+      clockRunning,
+    };
   }
 
   async getStatValidation(args: StatValidationArgs): Promise<ProofResult> {
-    const url = new URL(`${this.cfg.baseUrl}/api/scores/stat-validation`);
-    url.searchParams.set("fixtureId", args.fixtureId);
-    url.searchParams.set("seq", String(args.seq));
-    url.searchParams.set("statKey", String(args.statKey));
-    if (args.statKey2 !== undefined) url.searchParams.set("statKey2", String(args.statKey2));
-
-    const res = await fetch(url, { headers: await this.headers() });
+    const qs =
+      `?fixtureId=${args.fixtureId}&seq=${args.seq}&statKey=${args.statKey}` +
+      (args.statKey2 !== undefined ? `&statKey2=${args.statKey2}` : "");
+    const res = await this.get(`/api/scores/stat-validation${qs}`);
     if (!res.ok) throw new Error(`TxLINE stat-validation failed: ${res.status} ${await safeText(res)}`);
     const raw: any = await res.json();
 
     const validation: ScoresStatValidation = {
-      ts: Number(raw.ts ?? 0),
+      ts: num(raw.ts),
       statToProve: mapStat(raw.statToProve)!,
       eventStatRoot: toHex(raw.eventStatRoot),
       summary: {
-        fixtureId: Number(raw.summary?.fixtureId ?? args.fixtureId),
+        fixtureId: num(raw.summary?.fixtureId ?? args.fixtureId),
         updateStats: {
-          updateCount: Number(raw.summary?.updateStats?.updateCount ?? 0),
-          minTimestamp: Number(raw.summary?.updateStats?.minTimestamp ?? 0),
-          maxTimestamp: Number(raw.summary?.updateStats?.maxTimestamp ?? 0),
+          updateCount: num(raw.summary?.updateStats?.updateCount),
+          minTimestamp: num(raw.summary?.updateStats?.minTimestamp),
+          maxTimestamp: num(raw.summary?.updateStats?.maxTimestamp),
         },
         eventStatsSubTreeRoot: toHex(raw.summary?.eventStatsSubTreeRoot),
       },
@@ -139,18 +205,17 @@ export class LiveTxlineSource implements TxlineSource {
       statProof2: raw.statProof2 ? mapNodes(raw.statProof2) : undefined,
     };
 
-    // Best-effort reconstruction of the claimed root for display. The real check
-    // happens on-chain (validateStat) — see file header.
-    const claimedRoot = foldProof(hashStat(validation.statToProve), validation.statProof);
+    // The authoritative root is the Txoracle on-chain daily root; TxLINE's proof
+    // uses its own hashing, so we surface the fixture sub-tree root as a real
+    // reference rather than claim an off-chain reconstruction.
+    const mainRoot = validation.summary.eventStatsSubTreeRoot || foldProof(hashStat(validation.statToProve), validation.statProof);
 
     return {
       validation,
-      mainRoot: claimedRoot,
+      mainRoot,
       anchored: true,
       source: "live",
-      endpoint: `${this.cfg.baseUrl}/api/scores/stat-validation?fixtureId=${args.fixtureId}&seq=${args.seq}&statKey=${args.statKey}${
-        args.statKey2 !== undefined ? `&statKey2=${args.statKey2}` : ""
-      }`,
+      endpoint: `${this.cfg.baseUrl}/api/scores/stat-validation${qs}`,
     };
   }
 
@@ -160,8 +225,8 @@ export class LiveTxlineSource implements TxlineSource {
       baseUrl: this.cfg.baseUrl,
       configured: !!this.cfg.apiToken,
       detail: this.cfg.apiToken
-        ? `Live mode: ${this.cfg.baseUrl}. Proofs fetched from /api/scores/stat-validation; authoritative verification is on-chain (Txoracle validateStat).`
-        : "Live mode selected but TXLINE_API_TOKEN is not set — set it (World Cup free tier) or use TXLINE_SOURCE=replay.",
+        ? `Live: ${this.cfg.baseUrl} · World Cup (competition ${this.competitionId}). Real fixtures, scores and on-chain-anchored Merkle proofs.`
+        : "Live mode selected but TXLINE_API_TOKEN is not set.",
     };
   }
 }

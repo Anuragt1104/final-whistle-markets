@@ -1,71 +1,155 @@
-// Market factory: turns a fixture into the standard slate of World Cup markets
-// and seeds initial liquidity so implied probabilities are meaningful on day one.
+// Market factory: turns a fixture into the standard World Cup market slate, each
+// backed by an LMSR AMM (lib/amm.ts) with realistic starting prices and a
+// synthetic price history so cards feel alive immediately.
 
 import { createHash } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { USDC_UNIT } from "./config";
+import { prices as ammPrices } from "./amm";
 import { buildMarketSpec, type BuildOptions } from "./predicate";
-import type { Fixture, Market, MarketTemplate, Position } from "./types";
-
-/** Demo "house" liquidity provider — seeds pools so markets aren't degenerate. */
-export const HOUSE_WALLET = new PublicKey(
-  createHash("sha256").update("final-whistle-house").digest(),
-).toBase58();
+import type { Fixture, Market, MarketTemplate, PricePoint } from "./types";
 
 /** Deterministic, valid 32-byte address standing in for the market escrow PDA. */
 export function deriveEscrowAddress(marketId: string): string {
   return new PublicKey(createHash("sha256").update(`escrow:${marketId}`).digest()).toBase58();
 }
 
+// Deterministic 0..1 pseudo-random from a string seed (stable across restarts).
+function seededUnit(seed: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return () => {
+    h = (Math.imul(h, 1103515245) + 12345) >>> 0;
+    return h / 0xffffffff;
+  };
+}
+
 interface TemplateConfig {
   template: MarketTemplate;
   opts?: BuildOptions;
-  /** Initial house liquidity per outcome id, in whole mock-USDC. */
-  seed: Record<string, number>;
+  b: number; // LMSR liquidity
+  targets: (rand: () => number) => number[]; // starting prices per outcome, sums to 1
 }
 
-// The standard auto-market slate applied to every fixture.
+// The standard auto-market slate applied to every fixture. Target prices are
+// jittered per-fixture so no two matches look identical.
 const SLATE: TemplateConfig[] = [
-  { template: "match_result", seed: { home: 1200, draw: 650, away: 900 } },
-  { template: "total_goals_over", opts: { threshold: 2.5 }, seed: { yes: 950, no: 720 } },
-  { template: "both_teams_to_score", seed: { yes: 880, no: 540 } },
-  { template: "team_total_goals", opts: { team: "home", threshold: 2 }, seed: { yes: 430, no: 760 } },
-  { template: "corners_over", opts: { threshold: 10.5 }, seed: { yes: 610, no: 610 } },
+  {
+    template: "match_result",
+    b: 260,
+    targets: (r) => {
+      const home = 0.36 + r() * 0.22; // 0.36..0.58
+      const away = 0.24 + r() * 0.2; // 0.24..0.44
+      const draw = Math.max(0.12, 1 - home - away);
+      return normalize([home, draw, away]);
+    },
+  },
+  {
+    template: "total_goals_over",
+    opts: { threshold: 2.5 },
+    b: 200,
+    targets: (r) => {
+      const yes = 0.42 + r() * 0.22;
+      return [yes, 1 - yes];
+    },
+  },
+  {
+    template: "both_teams_to_score",
+    b: 200,
+    targets: (r) => {
+      const yes = 0.46 + r() * 0.2;
+      return [yes, 1 - yes];
+    },
+  },
+  {
+    template: "team_total_goals",
+    opts: { team: "home", threshold: 2 },
+    b: 180,
+    targets: (r) => {
+      const yes = 0.26 + r() * 0.18;
+      return [yes, 1 - yes];
+    },
+  },
+  {
+    template: "corners_over",
+    opts: { threshold: 10.5 },
+    b: 180,
+    targets: (r) => {
+      const yes = 0.44 + r() * 0.16;
+      return [yes, 1 - yes];
+    },
+  },
 ];
+
+function normalize(xs: number[]): number[] {
+  const s = xs.reduce((a, x) => a + x, 0);
+  return xs.map((x) => x / s);
+}
+
+/** q_i = b·ln(p_i) makes softmax(q/b) reproduce the target prices exactly. */
+function qFromPrices(p: number[], b: number): number[] {
+  return p.map((pi) => b * Math.log(Math.max(pi, 1e-4)));
+}
+
+/** Build a plausible price history that drifts to the current prices. */
+function synthHistory(current: number[], b: number, createdAt: number, rand: () => number): PricePoint[] {
+  const points = 18;
+  const span = 22 * 3600; // ~22h of synthetic history
+  // start from a slightly perturbed distribution, walk toward `current`
+  const start = normalize(current.map((p) => Math.max(0.05, p + (rand() - 0.5) * 0.25)));
+  const hist: PricePoint[] = [];
+  for (let k = 0; k < points; k++) {
+    const f = k / (points - 1);
+    const p = normalize(current.map((c, i) => {
+      const base = start[i] + (c - start[i]) * f;
+      const noise = (rand() - 0.5) * 0.03 * (1 - f);
+      return Math.max(0.02, base + noise);
+    }));
+    hist.push({ t: createdAt - Math.round(span * (1 - f)), p: toRec(current.length, p) });
+  }
+  return hist;
+}
+
+function toRec(_n: number, arr: number[]): Record<string, number> {
+  // filled by caller with real outcome ids; placeholder keyed by index
+  const rec: Record<string, number> = {};
+  arr.forEach((v, i) => (rec[String(i)] = v));
+  return rec;
+}
 
 export interface CreatedMarkets {
   markets: Market[];
-  seedPositions: Position[];
 }
 
 export function createMarketsForFixture(fixture: Fixture, createdAt: number): CreatedMarkets {
   const markets: Market[] = [];
-  const seedPositions: Position[] = [];
 
-  SLATE.forEach((cfg, i) => {
+  for (const cfg of SLATE) {
     const spec = buildMarketSpec(cfg.template, fixture, cfg.opts);
     const marketId = `${fixture.fixtureId}-${cfg.template}`;
-    const escrowAddress = deriveEscrowAddress(marketId);
+    const rand = seededUnit(marketId);
 
-    const pools: Record<string, number> = {};
-    for (const o of spec.outcomes) pools[o.id] = 0;
+    const target = normalize(cfg.targets(rand));
+    const b = cfg.b;
+    const qArr = qFromPrices(target, b);
+    const pNow = ammPrices(qArr, b);
 
-    // Seed house liquidity as real positions so pool == sum(positions).
-    for (const [outcomeId, whole] of Object.entries(cfg.seed)) {
-      if (pools[outcomeId] === undefined) continue;
-      const amount = whole * USDC_UNIT;
-      pools[outcomeId] += amount;
-      seedPositions.push({
-        positionId: `${marketId}-seed-${outcomeId}`,
-        marketId,
-        fixtureId: fixture.fixtureId,
-        wallet: HOUSE_WALLET,
-        outcome: outcomeId,
-        amount,
-        createdAt,
-        claimStatus: "open",
-      });
-    }
+    // Map index-keyed vectors onto real outcome ids.
+    const q: Record<string, number> = {};
+    spec.outcomes.forEach((o, i) => (q[o.id] = qArr[i]));
+
+    const rawHist = synthHistory(pNow, b, createdAt, seededUnit(marketId + ":h"));
+    const priceHistory: PricePoint[] = rawHist.map((pt) => {
+      const p: Record<string, number> = {};
+      spec.outcomes.forEach((o, i) => (p[o.id] = pt.p[String(i)]));
+      return { t: pt.t, p };
+    });
+
+    // Deterministic starting volume so cards look active (base units).
+    const volume = Math.round((5000 + rand() * 45000) * USDC_UNIT);
 
     markets.push({
       marketId,
@@ -77,11 +161,14 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
       predicate: spec.predicate,
       lockTime: fixture.kickoffTime,
       status: "open",
-      pools,
-      escrowAddress,
+      q,
+      b,
+      volume,
+      priceHistory,
+      escrowAddress: deriveEscrowAddress(marketId),
       createdAt,
     });
-  });
+  }
 
-  return { markets, seedPositions };
+  return { markets };
 }

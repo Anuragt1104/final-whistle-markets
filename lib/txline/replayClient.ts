@@ -46,6 +46,12 @@ export class ReplayTxlineSource implements TxlineSource {
     }));
   }
 
+  async getScores(): Promise<null> {
+    // Replay mode drives match state through the store's replay engine, not the
+    // TxlineSource. Returning null tells the store to keep its applied state.
+    return null;
+  }
+
   async getStatValidation(args: StatValidationArgs): Promise<ProofResult> {
     const { fixtureId, seq, statKey: key, statKey2, finalStats } = args;
 

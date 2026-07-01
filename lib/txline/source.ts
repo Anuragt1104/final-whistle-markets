@@ -53,9 +53,29 @@ export interface TxlineStatusInfo {
   detail: string;
 }
 
+/** Normalized live match state derived from the TxLINE scores feed. */
+export interface ScoreState {
+  score: { home: number; away: number };
+  corners: { home: number; away: number };
+  yellowCards: { home: number; away: number };
+  redCards: { home: number; away: number };
+  minute: number;
+  lastSeq: number;
+  /** True when in-play score events exist (match has kicked off). */
+  started: boolean;
+  /** True when a full-time StatusId was observed in the event stream. */
+  statusFinal: boolean;
+  /** Timestamp (ms) of the most recent score event, 0 if unknown. */
+  lastEventTs: number;
+  /** True when the latest event reports a running match clock. */
+  clockRunning: boolean;
+}
+
 export interface TxlineSource {
   readonly mode: "replay" | "live";
   listFixtures(): Promise<NormalizedFixture[]>;
+  /** Current normalized scores for a fixture, or null if none available. */
+  getScores(fixtureId: string): Promise<ScoreState | null>;
   getStatValidation(args: StatValidationArgs): Promise<ProofResult>;
   status(): TxlineStatusInfo;
 }

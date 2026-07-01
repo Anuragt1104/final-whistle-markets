@@ -2,161 +2,162 @@
 
 ## 1. Product summary
 
-Final Whistle Markets is a World Cup prediction-market app whose core claim is
-technical: **settlement is not a black box**. Every market is a human-readable
-wrapper around a canonical predicate that resolves deterministically from TxLINE
-score statistics, and every settled market emits a proof receipt showing the
-exact TxLINE proof path used to unlock payouts.
+Final Whistle Markets is a World Cup prediction **exchange** whose core claim is
+technical: **settlement is not a black box**. Outcomes trade as live ¢ prices
+against an AMM; when a match ends, anyone settles it from a verifiable TxLINE
+score proof, and every settlement produces a receipt showing the exact proof
+path and the on-chain-anchored root.
 
 ## 2. Why TxLINE is required
 
 TxLINE is the **primary and only** data source:
 
-- **Market creation** — fixtures come from the TxLINE fixtures snapshot (or a
-  TxLINE-shaped seed in replay mode).
-- **Live state** — match score/corners/cards come from the TxLINE scores SSE
-  stream (replayed in demo mode from a captured TxLINE-shaped log).
-- **Settlement** — the winning outcome is computed from TxLINE score stats, and
-  the proof is the TxLINE three-stage Merkle `stat-validation`, whose batch root
-  is anchored on-chain by the TxLINE Txoracle program.
+- **Fixtures / markets** — the real World Cup schedule comes from
+  `GET /api/fixtures/snapshot` (competition `72`).
+- **Live state** — scores/corners/cards come from `GET /api/scores/snapshot/{id}`
+  (polled every 30s for in-play matches).
+- **Settlement** — the winning outcome is computed from TxLINE score stats and
+  proven by the three-stage Merkle `GET /api/scores/stat-validation`, whose
+  batch root is anchored on-chain by the TxLINE Txoracle program.
 
-There is no secondary oracle. Remove TxLINE and the app has no fixtures, no live
-state, and nothing to settle against.
+Remove TxLINE and there are no fixtures, no live state, and nothing to settle.
 
 ## 3. Architecture
 
 ```
-                         ┌──────────────────────────────────────────┐
-   TxLINE API/feed  ───► │  TxlineSource  (lib/txline/source.ts)      │
-   (or replay log)       │   • ReplayTxlineSource  (replayClient.ts)  │
-                         │   • LiveTxlineSource     (liveClient.ts)   │
-                         └───────────────┬──────────────────────────┘
-                                         │ NormalizedFixture, ProofResult
-                                         ▼
-   ┌─────────────────────────  Store (lib/store.ts)  ───────────────────────────┐
-   │  fixtures · markets · positions · receipts · version (SSE)                   │
-   │  replay engine (server ticker)   market factory (lib/markets.ts)             │
-   │  predicate engine (lib/predicate.ts)   Merkle verify (lib/merkle.ts)         │
-   │  parimutuel payouts (lib/payout.ts)    settlement service (settleMarket)     │
-   └───────────────┬───────────────────────────────────────────────┬────────────┘
-                   │ DTOs (lib/api.ts → lib/dto.ts)                  │
-                   ▼                                                 ▼
-        Next.js API routes (app/api/*)                       SSE  /api/stream
-                   │                                                 │
-                   ▼                                                 ▼
-        React UI (app/*, components/*) — lobby · match · keeper · receipts
+                       ┌───────────────────────────────────────────┐
+  TxLINE API      ───► │  TxlineSource  (lib/txline/source.ts)       │
+  (or replay log)      │   • LiveTxlineSource  (liveClient.ts)       │
+                       │   • ReplayTxlineSource (replayClient.ts)    │
+                       └───────────────┬───────────────────────────┘
+                                       │ NormalizedFixture, ScoreState, ProofResult
+                                       ▼
+  ┌───────────────────────  Store (lib/store.ts) ─────────────────────────────┐
+  │  fixtures · markets · holdings · receipts · wallet balances · version(SSE)  │
+  │  live loader + 30s score poller        LMSR AMM (lib/amm.ts): buy/sell/price│
+  │  market factory (lib/markets.ts)       predicate engine (lib/predicate.ts)  │
+  │  settlement: proof → resolve → redeem  Merkle verify (lib/merkle.ts)        │
+  └───────────────┬────────────────────────────────────────────┬──────────────┘
+                  │ DTOs (lib/api.ts → lib/dto.ts)               │
+                  ▼                                              ▼
+        Next.js API routes (app/api/*)                    SSE  /api/stream
+                  │                                              │
+                  ▼                                              ▼
+        React UI — lobby · match/trade · portfolio · keeper · receipts
 
-   Optional on-chain settlement:
+  Optional on-chain settlement:
         program/final_whistle_markets ──CPI──► TxLINE Txoracle.validateStat
 ```
 
 ### Single Node process
-The frontend and backend are one Next.js (App Router) app. The replay engine is
-a `setInterval` ticker inside the store; the store is a singleton held on
-`globalThis` so it survives HMR and is shared across all route handlers. This is
-why the app should run as a **long-lived Node server**, not per-request
-serverless (the in-memory store/ticker would not persist).
+Frontend + backend are one Next.js (App Router) app. The store is a `globalThis`
+singleton (survives HMR, shared across route handlers) holding all live state; a
+30s poller refreshes in-play scores. This is why the app runs as a **long-lived
+Node server**, not per-request serverless.
 
-### Mapping to the brief's suggested services
-| Suggested service | Where it lives |
-|---|---|
-| `txline-ingestor` / `replay-runner` | `Store` replay engine + `ReplayTxlineSource` |
-| `market-api` | `app/api/*` route handlers |
-| `settlement-worker` | `Store.settleMarket()` triggered by `/api/markets/[id]/settle` |
+## 4. Live TxLINE integration
 
-## 4. TxLINE endpoints and data used
-See **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)** for exact paths, auth, and
-the proof payload shape.
+`lib/txline/liveClient.ts`. Auth: `POST /auth/guest/start` → guest JWT, then
+every call carries `Authorization: Bearer <jwt>` + `X-Api-Token: <token>`.
 
-## 5. Market predicate model
+Real-feed specifics we handle (confirmed against the live API — see
+[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)):
+- `StartTime`/`Ts` are **milliseconds** → ÷1000.
+- Proof hashes are **byte arrays** → hex.
+- World Cup is **competition 72**; fixtures are pulled over a past + forward
+  window and deduped.
+- The per-event `Stats` map is keyed by the composite `period*1000 + base`
+  encoding (keys 1..8 for the two participants) — exactly `lib/stats.ts`.
+- `GameState` is uselessly always `"scheduled"`, so **match category** is derived
+  in the store: `upcoming` if kickoff is future; `live` only within ~3h of kickoff
+  **and** with active feed evidence (running clock or an event in the last 25 min);
+  otherwise `finished`. This is why a match that ended 40h ago is never "live".
+
+## 5. Market pricing — LMSR AMM
+
+`lib/amm.ts`. Each market holds a share-quantity vector `q` (one per outcome) and
+a liquidity parameter `b`:
+
+```
+price_i(q) = exp(q_i/b) / Σ_j exp(q_j/b)          # always sums to 1
+C(q)       = b · ln( Σ_j exp(q_j/b) )              # cost function
+buy Δ of i => cost      = C(q + Δ·e_i) − C(q)
+sell Δ of i => proceeds = C(q) − C(q − Δ·e_i)
+```
+
+Buying raises an outcome's price and lowers the others; the book is always
+liquid. Users hold **shares** with a cost basis; a winning share redeems at 1
+mock-USDC at settlement, a losing share at 0. Balances, holdings and P&L live in
+the store. Starting prices are seeded via `q = b·ln(p*)` and a synthetic price
+history drives the sparklines. Covered by `npm run test:predicate`.
+
+## 6. Market predicate model
 
 A `Predicate` (lib/types.ts) is the deterministic settlement rule:
 
 ```jsonc
 {
   "type": "total_goals_over",
-  "fixtureId": "17588227",
-  "statRefs": [1, 2],          // TxLINE composite stat keys (home goals, away goals)
-  "combinator": "add",          // single | add | subtract
+  "fixtureId": "17588231",
+  "statRefs": [1, 2],          // composite TxLINE stat keys (home/away goals)
+  "combinator": "add",
   "comparison": ">",
   "threshold": 2.5,
   "period": "full_time",
-  "winnerMapping": { "yes": "...", "no": "..." },
   "canonicalString": "full_time.home_goals + full_time.away_goals > 2.5"
 }
 ```
 
-Stat keys follow TxLINE's encoding `key = period*1000 + baseKey` and are defined
-in one place: `lib/stats.ts`. Resolution (`lib/predicate.ts → resolve()`) is a
-pure function: same final stats → same outcome, every time. Five templates ship:
-`match_result`, `total_goals_over`, `both_teams_to_score`, `team_total_goals`,
-`corners_over`. Unknown templates cannot be published (`isSupportedTemplate`).
+Resolution (`lib/predicate.ts → resolve()`) is pure: same final stats → same
+outcome. Five templates ship; unknown templates cannot be published.
 
-The deterministic core is covered by `npm run test:predicate` (37 assertions:
-per-fixture resolution, boundary cases, Merkle verify/tamper, parimutuel math).
+## 7. Settlement flow
 
-## 6. Settlement flow
-
-1. Market created with a canonical predicate and seeded parimutuel liquidity.
-2. Users deposit mock USDC on an outcome before `lockTime` (kickoff).
-3. Replay/live stream advances match state; markets lock at kickoff.
-4. Match reaches a final game state → markets become `settlement_ready`.
-5. A keeper hits `POST /api/markets/:id/settle` (permissionless).
-6. `settleMarket()`:
-   - fetches proof material via `TxlineSource.getStatValidation()`
-     (`statKey`/`statKey2` from `predicate.statRefs`, `seq` from the last score
-     event);
-   - **verifies** the three-stage Merkle chain (`lib/merkle.ts`). In replay mode
-     this is authoritative; a tampered stat or wrong root keeps the market in
-     `proof_pending` and blocks settlement;
+1. Match reaches a final state → its markets become `settlement_ready`.
+2. A keeper POSTs `/api/markets/:id/settle` (permissionless).
+3. `store.settleMarket()` (serialized per market by an in-flight lock):
+   - fetches the proof via `TxlineSource.getStatValidation()` (`statKey`/`statKey2`
+     from the predicate, `seq` from the latest score event);
+   - **replay** proofs are verified off-chain against the app-generated root;
+     **live** proofs are authenticated TxLINE proofs anchored on-chain (the
+     on-chain `validateStat` CPI is the authoritative check in on-chain mode);
    - **resolves** the winning outcome from the predicate;
-   - **computes parimutuel payouts** (`lib/payout.ts`) and marks positions
-     won/lost;
-   - **writes a receipt** (predicate, final stats, proof endpoint, Merkle root,
-     stage-by-stage verification, payout summary).
-7. Winners `POST /api/claim` to mark their payout claimed.
+   - marks winning holdings redeemable (`shares × 1 mUSDC`), losers 0;
+   - writes a **receipt** (predicate, final stats, proof endpoint, root,
+     `rootAnchored`, payout summary).
+4. Winners redeem via `/api/claim`, crediting their balance. Settlement is
+   idempotent.
 
-Settlement is **idempotent** — re-settling a settled market returns the existing
-receipt.
+## 8. Solana program
 
-## 7. Solana program
-
-`program/programs/final_whistle_markets/src/lib.rs` (Anchor 0.32). Program id
-`8wb9GJyG8SCJD3ScUpaXvf3pinwcU2dJPYLn4VuzHHKQ`.
+`program/programs/final_whistle_markets/src/lib.rs` (Anchor 0.32).
+**Deployed to devnet** — see [README](README.md#-live-on-devnet).
 
 | Instruction | Purpose |
 |---|---|
-| `initialize_market(market_id, lock_time, num_outcomes)` | Create the market PDA `["market", market_id]` and its vault token account `["vault", market]`. |
-| `deposit(outcome, amount)` | Transfer SPL collateral into the vault, create/accumulate a `Position` PDA `["position", market, owner]`, update pools. Rejected after `lock_time`. |
-| `settle_market(winning_outcome, validate_ix_data)` | Settle from the proof. **Trustless path:** if `validate_ix_data` is non-empty, CPI into `Txoracle::validateStat` with the proof accounts in `remaining_accounts`; a failing validation reverts the tx. **Demo fallback:** if empty, only the market authority may settle. |
-| `claim()` | Winner withdraws `amount * total_pool / winning_pool` from the vault. Once-only (`claimed` flag). |
+| `initialize_market(market_id, lock_time, num_outcomes)` | Market PDA `["market", id]` + vault token account `["vault", market]`. |
+| `deposit(outcome, amount)` | SPL collateral → vault; accumulate a `Position` PDA. |
+| `settle_market(winning_outcome, validate_ix_data)` | **Trustless:** CPI into `Txoracle::validateStat` with the proof accounts in `remaining_accounts` — a failing validation reverts the tx. **Fallback:** if no proof data, only the market authority may settle. |
+| `claim()` | Winner withdraws `shares · total / winning` from the vault; once-only. |
 
 The CPI is built generically (`Instruction { program_id: TXORACLE, accounts:
-remaining_accounts, data: validate_ix_data }` then `invoke`), so the keeper
-constructs the `validateStat` instruction off-chain from the TxLINE proof and
-this program enforces it on-chain without hard-coding the full Txoracle IDL. The
-`txoracle_program` account is checked against the known devnet program id.
+remaining_accounts, data }` + `invoke`), so the keeper constructs the
+`validateStat` instruction off-chain from the TxLINE proof and the program
+enforces it on-chain. `txoracle_program` is checked against the known devnet id.
 
-### On-chain validation status (honest scope)
-- The program **builds and CPIs** into `validateStat` and gates settlement on its
-  success — this is the trustless settlement primitive the track asks for.
-- The exact `validateStat` argument serialization must be finalized against the
-  published Txoracle IDL; until then the running app defaults to
-  `SETTLEMENT_MODE=off_chain`, which fetches and verifies the same TxLINE proof
-  off-chain. Both paths are labeled in the receipt (`validationStatus`,
-  `rootAnchored`). We do not hide the fallback.
+### On-chain status (honest scope)
+The program is **deployed and upgradeable on devnet** and CPIs into
+`validateStat`. The running app settles **off-chain by default**
+(`SETTLEMENT_MODE=off_chain`) — flipping to `on_chain` requires finalizing the
+`validateStat` argument serialization against the Txoracle IDL and having the
+keeper submit the CPI tx. The receipt labels which path was used (`proofSource`,
+`rootAnchored`). We do not hide the fallback.
 
-## 8. Demo mode
+## 9. Demo & replay
+Replay mode (seeded, TxLINE-shaped log) is the zero-config default and powers an
+admin-only match simulator (`?admin=1`) for demoing the full loop without waiting
+on a live match. In the product itself there is no replay — finished matches show
+results + settle, live matches poll, upcoming show countdowns.
 
-Replay is the default and is required for a reliable demo (matches finish after
-the submission deadline). The replay engine consumes a captured TxLINE-shaped
-match log (`lib/seed/fixtures.ts`), advancing a simulated clock and emitting the
-same normalized state the live SSE stream produces. Controls
-(`/api/admin/replay`) — play/pause/step/rewind/speed/reset — are surfaced in the
-match page's demo bar.
-
-## 9. Known limitations
+## 10. Known limitations & feedback
 See **[RISKS.md](RISKS.md)**.
-
-## 10. Feedback for TxODDS
-See the end of **[RISKS.md](RISKS.md)** and the submission form.

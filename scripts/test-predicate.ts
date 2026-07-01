@@ -1,13 +1,12 @@
 /* eslint-disable no-console */
 // Deterministic acceptance tests for the settlement core: predicate resolution,
-// three-stage Merkle proofs, and parimutuel payouts. Run with `npm run test:predicate`.
+// three-stage Merkle proofs, and the LMSR AMM. Run with `npm run test:predicate`.
 
 import { buildMarketSpec, resolve } from "../lib/predicate";
 import { BASE_KEY, PERIOD, statKey, type StatSource } from "../lib/stats";
 import { generateProof, verifyValidation } from "../lib/merkle";
-import { computePayouts } from "../lib/payout";
+import { prices, tradeCost, sharesForBudget } from "../lib/amm";
 import { SEED_FIXTURES } from "../lib/seed/fixtures";
-import type { Position } from "../lib/types";
 
 let passed = 0;
 let failed = 0;
@@ -117,33 +116,36 @@ console.log("\nMerkle proofs:");
   assert("tampered stat value fails verification", !verifyValidation(tampered, mainRoot).ok);
 }
 
-// ── Parimutuel payout ────────────────────────────────────────────────────────
-console.log("\nParimutuel payouts:");
+// ── LMSR AMM ─────────────────────────────────────────────────────────────────
+console.log("\nLMSR AMM:");
 {
-  const pools = { yes: 100, no: 300 };
-  const positions: Position[] = [
-    { positionId: "a", marketId: "m", fixtureId: "f", wallet: "w", outcome: "yes", amount: 100, createdAt: 0, claimStatus: "open" },
-  ];
-  const r = computePayouts(positions, pools, "yes");
-  assert("sole winner takes the whole pool (400)", r.payouts["a"] === 400, `got ${r.payouts["a"]}`);
+  const b = 200;
+  const q = [0, 0, 0]; // 3-way, uniform start
+  const p0 = prices(q, b);
+  const sum = p0.reduce((a, x) => a + x, 0);
+  assert("prices sum to 1", Math.abs(sum - 1) < 1e-9, `sum=${sum}`);
+  assert("uniform start => equal prices", Math.abs(p0[0] - 1 / 3) < 1e-9);
 
-  const pools2 = { yes: 0, no: 300 };
-  const positions2: Position[] = [
-    { positionId: "b", marketId: "m", fixtureId: "f", wallet: "w", outcome: "no", amount: 300, createdAt: 0, claimStatus: "open" },
-  ];
-  const r2 = computePayouts(positions2, pools2, "yes");
-  assert("push refunds stake when winning pool empty", r2.isPush && r2.payouts["b"] === 300);
+  // Buying an outcome raises its price and lowers the others.
+  const q2 = [50, 0, 0];
+  const p1 = prices(q2, b);
+  assert("buying raises the bought outcome's price", p1[0] > p0[0]);
+  assert("...and lowers the others", p1[1] < p0[1]);
+  assert("prices still sum to 1 after a trade", Math.abs(p1.reduce((a, x) => a + x, 0) - 1) < 1e-9);
 
-  // Flooring dust must be redistributed so the whole pool is conserved.
-  const pools3 = { yes: 1_000_000, no: 500_000 };
-  const winners3: Position[] = [
-    { positionId: "w1", marketId: "m", fixtureId: "f", wallet: "w", outcome: "yes", amount: 333_333, createdAt: 0, claimStatus: "open" },
-    { positionId: "w2", marketId: "m", fixtureId: "f", wallet: "w", outcome: "yes", amount: 333_333, createdAt: 0, claimStatus: "open" },
-    { positionId: "w3", marketId: "m", fixtureId: "f", wallet: "w", outcome: "yes", amount: 333_334, createdAt: 0, claimStatus: "open" },
-  ];
-  const r3 = computePayouts(winners3, pools3, "yes");
-  const paidOut = winners3.reduce((s, p) => s + (r3.payouts[p.positionId] ?? 0), 0);
-  assert("flooring dust redistributed — full pool conserved", paidOut === r3.totalPool, `paid ${paidOut} of ${r3.totalPool}`);
+  // Cost is monotonic increasing in shares bought.
+  const c10 = tradeCost(q, b, 0, 10);
+  const c20 = tradeCost(q, b, 0, 20);
+  assert("more shares cost strictly more", c20 > c10 && c10 > 0);
+
+  // Cost never exceeds shares (a share can't cost more than its $1 max redemption).
+  assert("buying N shares costs <= N", tradeCost(q, b, 0, 40) <= 40 + 1e-6);
+
+  // sharesForBudget: the cost of the returned shares matches the budget.
+  const budget = 30;
+  const quote = sharesForBudget(q, b, 0, budget);
+  assert("sharesForBudget cost ≈ budget", Math.abs(quote.cost - budget) < 1e-3, `cost=${quote.cost}`);
+  assert("sharesForBudget returns positive shares", quote.shares > 0);
 }
 
 console.log(`\n${passed} passed, ${failed} failed\n`);

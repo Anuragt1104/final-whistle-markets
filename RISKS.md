@@ -15,7 +15,7 @@ control over a vague claim.
 | Mode | Trust model | When |
 |---|---|---|
 | `off_chain` (default) | App fetches the TxLINE proof and verifies the three-stage Merkle chain off-chain, then settles app escrow. | Running default; the demo path. |
-| `on_chain` | `final_whistle_markets` program CPIs into TxLINE `validateStat`; a bad proof reverts the tx and the market cannot settle falsely. | `SETTLEMENT_MODE=on_chain` once the `validateStat` arg serialization is finalized against the Txoracle IDL. |
+| `on_chain` | `final_whistle_markets` program (deployed to devnet) CPIs into TxLINE `validateStat`; a bad proof reverts the tx and the market cannot settle falsely. | `SETTLEMENT_MODE=on_chain` once the `validateStat` arg serialization is finalized against the Txoracle IDL. |
 
 The receipt always shows `validationStatus` and `rootAnchored`, so a viewer can
 see whether a given settlement was off-chain or on-chain, and whether the batch
@@ -48,10 +48,19 @@ no close instruction) are documented above rather than changed.
    / Predicate / StatProof) must be finalized from the published Txoracle IDL
    before flipping `on_chain` on mainnet/devnet. Off-chain verify is the labeled
    interim path.
-2. **Stat-key ordering assumption.** The 8 base stat keys and period multipliers
-   come from the docs; the exact base-key ordering is inferred and isolated in
-   `lib/stats.ts` (one-line fix if the official PDF differs). See TXLINE_ENDPOINTS.md.
-3. **Live off-chain Merkle re-derivation.** Our Merkle verifier is authoritative
+2. **Stat-key encoding — CONFIRMED.** The `period*1000+base` mapping in
+   `lib/stats.ts` was verified against the live `Stats` map (goals/yellows lined up
+   exactly), so this is no longer an assumption. Still isolated in one file if TxLINE
+   ever changes it.
+3. **Live match categorization is heuristic.** `GameState` is always `"scheduled"`
+   in the feed, so live/finished is inferred from `StatusId` (5 = FT) + kickoff age
+   (<3h) + feed freshness (event within 25 min). A genuinely live match with a stale
+   feed could briefly read as finished; the 30s poll corrects it. Matches with no
+   score coverage default to finished, never live.
+4. **Live data changes over time.** Because it's the real feed, the set of
+   live/upcoming/finished shifts as matches play — record demos of settlement on a
+   finished match. Free-tier token access ends 2026-07-19.
+5. **Live off-chain Merkle re-derivation.** Our Merkle verifier is authoritative
    for replay-generated proofs (our hashing). For *live* proofs the authoritative
    check is the on-chain `validateStat`; the off-chain verifier does a best-effort
    reconstruction only. This is explicit in `liveClient.ts` and the receipt.

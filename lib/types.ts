@@ -84,6 +84,11 @@ export interface Fixture {
   lastSeq: number;
 }
 
+export interface PricePoint {
+  t: number; // unix seconds
+  p: Record<string, number>; // outcome id -> price in [0,1]
+}
+
 export interface Market {
   marketId: string;
   fixtureId: string;
@@ -94,8 +99,11 @@ export interface Market {
   predicate: Predicate;
   lockTime: number; // unix seconds, normally = kickoff
   status: MarketStatus;
-  // Parimutuel pools keyed by outcome id (in mock-USDC base units, 6 decimals).
-  pools: Record<string, number>;
+  // LMSR automated market maker state (see lib/amm.ts).
+  q: Record<string, number>; // share quantities per outcome
+  b: number; // liquidity parameter
+  volume: number; // cumulative collateral traded, base units (6 decimals)
+  priceHistory: PricePoint[]; // sampled for sparklines / 24h change
   escrowAddress: string; // PDA (real on-chain) or simulated address
   settlementReceiptId?: string;
   winningOutcome?: string;
@@ -104,17 +112,30 @@ export interface Market {
 
 export type ClaimStatus = "open" | "won" | "lost" | "claimed";
 
+/**
+ * A wallet's holding of one outcome in one market. Shares redeem at 1 unit of
+ * collateral (100¢) if the outcome wins, 0 otherwise.
+ */
 export interface Position {
   positionId: string;
   marketId: string;
   fixtureId: string;
   wallet: string;
   outcome: string;
-  amount: number; // mock-USDC base units (6 decimals)
+  shares: number; // outcome shares held (fractional allowed)
+  costBasis: number; // net collateral paid, base units (6 decimals)
   createdAt: number;
+  updatedAt: number;
   claimStatus: ClaimStatus;
-  payout?: number; // base units, set at settlement for winners
+  payout?: number; // redemption in base units, set at settlement for winners
   claimTx?: string;
+}
+
+/** Mock-USDC balance ledger entry for a wallet (base units, 6 decimals). */
+export interface WalletAccount {
+  wallet: string;
+  balance: number;
+  createdAt: number;
 }
 
 export interface MerkleNode {

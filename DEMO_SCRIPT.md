@@ -1,73 +1,63 @@
 # Demo video script (≤ 5 minutes)
 
-Goal: show the problem, the product, that TxLINE powers it, and the proof-backed
-settlement moment. Record in **replay mode** (default) so nothing depends on a
-live match.
+Goal: show the problem, the exchange UX, that **real TxLINE data** powers it, and
+the **proof-backed settlement** moment.
 
 ## Before recording
 ```bash
-npm install && npm run dev      # http://localhost:3000
+cp .env.example .env.local   # set TXLINE_SOURCE=live, TXLINE_API_TOKEN=…, TXLINE_COMPETITION_ID=72
+npm install && npm run dev    # http://localhost:3000
 ```
-- Reset demo data if needed: on the match page demo bar press **Rewind**, or
-  `POST /api/admin/replay {"action":"reset"}`.
-- Confirm the **TxLINE · Replay** chip shows in the nav (green dot = SSE live).
+- Confirm the nav shows **TxLINE · Live** (green dot).
 - Have Phantom on devnet, or just use the built-in demo wallet.
+- Pick a decisive **Finished** match ahead of time for the settlement beat (live
+  data shifts over time; a finished match is deterministic). `npm run test:predicate`
+  and the lobby's Finished tab help you choose.
+- Note the devnet addresses in [README](README.md#-live-on-devnet) for the on-chain beat.
 
 ## Runsheet
 
-**0:00 — Problem (20s).**
-"Prediction markets ask you to trust the house on settlement. Final Whistle
-Markets makes settlement verifiable: every World Cup payout is backed by a
-TxLINE score proof you can inspect."
+**0:00 — Problem (20s).** "Prediction markets make you trust the house on
+settlement. Final Whistle Markets is an exchange where prices move live and every
+payout is backed by a TxLINE proof you can inspect."
 
-**0:20 — Lobby (25s).**
-Show `/`. Point out fixtures, statuses, the "Data: TxLINE" and "Settlement"
-chips. Note markets are auto-created per fixture from TxLINE.
+**0:20 — Lobby (30s).** Show `/`. Point out the **Upcoming / Live / Finished**
+tabs, the **TxLINE · live** data chip, 24h volume, and that these are the **real
+World Cup fixtures** (real teams, real scores on finished games). Prices are in ¢.
 
-**0:45 — Enter a position (40s).**
-Open **Brazil vs Argentina**. Connect wallet. On **Match result**, back
-*Brazil win* with 75 mUSDC. Show the implied probability and pool update live.
-Briefly show a couple of other markets (Over 2.5, BTTS, corners).
+**0:50 — Trade an upcoming match (60s).** Open an upcoming fixture. Connect
+wallet (5,000 mUSDC demo balance). On *Match result*, select a team — the
+Polymarket-style ticket shows the ¢ price, a live quote (shares + payout-if-win),
+and quick-buy chips. **Buy $100** and watch the price tick up and your position
+appear. Show a couple of other markets (Over 2.5, BTTS, corners).
 
-**1:25 — Live TxLINE feed via replay (50s).**
-In the **⏱ Demo replay** bar, set speed 4×, press **Play match**. Narrate as the
-TxLINE event feed streams goals; markets flip to **Locked** at kickoff; the
-scoreline climbs to 3–2. Call out: "this is the TxLINE score stream — replayed
-so the demo is deterministic; flip one env var for the live feed."
+**1:50 — Portfolio (25s).** Open **Portfolio**: cash, positions value, net worth,
+and live P&L. Optionally **Sell** part of a position to show it's a real exchange.
 
-**2:15 — Settlement & proof (70s) — the key moment.**
-Go to **Keeper**. Show the queue: each market's canonical predicate and the
-**stat keys with their final values** pulled from TxLINE. Click **Fetch proof &
-settle** on Match result.
-Open the **proof receipt**. Walk through:
-- resolved outcome (Brazil win),
-- the **three verified Merkle stages** (stat → event → daily root),
-- `statKey 1 = 3`, `statKey 2 = 2`,
-- the proof endpoint and daily batch root,
-- the honest label: replay root is app-generated; in live mode it's the Txoracle
-  on-chain root and `validateStat` is the authority.
+**2:15 — Settlement & proof (75s) — the key moment.** Open a **Finished** match →
+a market → **Settle from TxLINE proof** (or do it from **Keeper**, which shows the
+canonical predicate + the real stat values). Open the **proof receipt**:
+- resolved outcome + canonical predicate,
+- the proven stats (`statKey 1/2` = the real goals),
+- **proof source: TxLINE live**, **batch root anchored on-chain (Txoracle)**,
+- the real `/api/scores/stat-validation` endpoint,
+- the honest note that the on-chain `validateStat` is the authoritative check.
 
-**3:25 — Claim (25s).**
-Back on the market, **Claim** the winning position; show payout (parimutuel:
-75 → ~166 mUSDC) and the settlement/claim tx references.
+**3:30 — On-chain (45s).** Show the deployed devnet program on Solana Explorer
+(`8wb9…`) and `program/.../lib.rs` `settle_market` CPI-ing into `validateStat` — a
+bad proof reverts the tx. Mention the mock-USDC mint + that off-chain is the
+labeled fallback.
 
-**3:50 — On-chain story (45s).**
-Show `program/programs/final_whistle_markets/src/lib.rs` `settle_market`: it CPIs
-into TxLINE `validateStat`; a bad proof reverts the tx. Mention `anchor build`
-produces the deployable `.so` and the off-chain path is the labeled fallback.
+**4:15 — Close (20s).** "TxLINE powers the fixtures, the live scores, and the
+settlement proofs. Prices move like a real exchange, and every receipt proves
+exactly why payouts unlocked."
 
-**4:35 — Close (15s).**
-"TxLINE for fixtures, live state, and settlement proofs. Every market resolves
-from a verifiable stat, and every receipt proves exactly why payouts unlocked."
+## Optional: full lifecycle on camera (admin replay)
+To show predict → live → settle deterministically in one shot, append `?admin=1`
+to a match URL to reveal the replay controls, and play a seeded match end-to-end.
+This is admin-only and never appears in the product itself.
 
-## Demo fixture cheat-sheet (final scores)
-| Fixture | Score | result | O2.5 | BTTS | home 2+ | corners >10.5 |
-|---|---|---|---|---|---|---|
-| Brazil vs Argentina | 3–2 | home | yes | yes | yes | yes (11) |
-| France vs Germany | 1–0 | home | no | no | no | yes (13) |
-| Spain vs Portugal | 2–2 | draw | yes | yes | yes | yes (12) |
-| USA vs Mexico | 2–1 | home | yes | yes | yes | yes (15) |
-| Japan vs Croatia | 1–2 | away | yes | yes | no | no (10) |
-| England vs Netherlands | 2–0 | home | no | no | yes | yes (13) |
-
-(Generate this table any time with `npm run seed:replay`.)
+## Notes
+- Live data changes as real matches play — record the settlement beat on a
+  finished match.
+- Free-tier token access ends **2026-07-19**.

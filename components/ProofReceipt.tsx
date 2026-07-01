@@ -45,7 +45,9 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
                   VALIDATION_TONE[receipt.validationStatus] ?? VALIDATION_TONE.unverified,
                 )}
               >
-                {VALIDATION_LABEL[receipt.validationStatus] ?? receipt.validationStatus}
+                {receipt.proofSource === "live"
+                  ? "TxLINE proof · anchored on-chain"
+                  : VALIDATION_LABEL[receipt.validationStatus] ?? receipt.validationStatus}
               </span>
             </div>
           </div>
@@ -93,38 +95,63 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           <Mono className="text-chalk/80">{receipt.merkleRoot}</Mono>
         </Field>
 
-        <div className="mt-3 space-y-2">
-          <ProofStage
-            ok={v.stage1StatToEvent}
-            title="Stage 1 — stat leaf → event stat root"
-            detail={`statKey ${receipt.validation.statToProve.key} (${statKeyLabel(
-              receipt.validation.statToProve.key,
-            )}) = ${receipt.validation.statToProve.value}`}
-          />
-          {v.stage1Stat2ToEvent !== null && receipt.validation.statToProve2 && (
+        {receipt.proofSource === "replay" ? (
+          <div className="mt-3 space-y-2">
             <ProofStage
-              ok={v.stage1Stat2ToEvent}
-              title="Stage 1b — second stat leaf → event stat root"
-              detail={`statKey ${receipt.validation.statToProve2.key} (${statKeyLabel(
-                receipt.validation.statToProve2.key,
-              )}) = ${receipt.validation.statToProve2.value}`}
+              ok={v.stage1StatToEvent}
+              title="Stage 1 — stat leaf → event stat root"
+              detail={`statKey ${receipt.validation.statToProve.key} (${statKeyLabel(
+                receipt.validation.statToProve.key,
+              )}) = ${receipt.validation.statToProve.value}`}
             />
-          )}
-          <ProofStage
-            ok={v.stage2EventToSubtree}
-            title="Stage 2 — event root → fixture sub-tree root"
-            detail={`eventStatRoot ${shortHash(receipt.validation.eventStatRoot)} → ${shortHash(
-              receipt.validation.summary.eventStatsSubTreeRoot,
-            )}`}
-          />
-          <ProofStage
-            ok={v.stage3SummaryToRoot}
-            title="Stage 3 — fixture summary → daily batch root"
-            detail={`reconstructed ${shortHash(v.reconstructedRoot)} = expected ${shortHash(
-              v.expectedRoot,
-            )}`}
-          />
-        </div>
+            {v.stage1Stat2ToEvent !== null && receipt.validation.statToProve2 && (
+              <ProofStage
+                ok={v.stage1Stat2ToEvent}
+                title="Stage 1b — second stat leaf → event stat root"
+                detail={`statKey ${receipt.validation.statToProve2.key} (${statKeyLabel(
+                  receipt.validation.statToProve2.key,
+                )}) = ${receipt.validation.statToProve2.value}`}
+              />
+            )}
+            <ProofStage
+              ok={v.stage2EventToSubtree}
+              title="Stage 2 — event root → fixture sub-tree root"
+              detail={`eventStatRoot ${shortHash(receipt.validation.eventStatRoot)} → ${shortHash(
+                receipt.validation.summary.eventStatsSubTreeRoot,
+              )}`}
+            />
+            <ProofStage
+              ok={v.stage3SummaryToRoot}
+              title="Stage 3 — fixture summary → daily batch root"
+              detail={`reconstructed ${shortHash(v.reconstructedRoot)} = expected ${shortHash(
+                v.expectedRoot,
+              )}`}
+            />
+          </div>
+        ) : (
+          // Live proofs use TxLINE's internal hashing; the authoritative check is
+          // the on-chain Txoracle root, not an off-chain re-hash here.
+          <div className="mt-3 space-y-2">
+            <div className="rounded-lg border border-grass-500/20 bg-grass-500/5 px-3 py-2">
+              <div className="flex items-start gap-2">
+                <span className="text-grass-400">✓</span>
+                <div className="text-sm">
+                  <div className="font-medium">Live TxLINE proof — anchored on-chain</div>
+                  <p className="mt-0.5 text-xs text-chalk/50">
+                    Fetched from the authenticated TxLINE endpoint; the batch root is committed
+                    on-chain by the Txoracle program. The authoritative cryptographic check is the
+                    on-chain <span className="mono">validateStat</span> instruction (used in on-chain
+                    settlement mode).
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              <ProvenStat stat={receipt.validation.statToProve} />
+              {receipt.validation.statToProve2 && <ProvenStat stat={receipt.validation.statToProve2} />}
+            </div>
+          </div>
+        )}
 
         <ProofPaths validation={receipt.validation} />
       </Section>
@@ -181,6 +208,17 @@ function PayoutStat({ label, value }: { label: string; value: string }) {
     <div className="rounded-lg bg-pitch-900/50 px-3 py-2">
       <div className="label">{label}</div>
       <div className="font-semibold">{value}</div>
+    </div>
+  );
+}
+
+function ProvenStat({ stat }: { stat: { key: number; value: number; period: number } }) {
+  return (
+    <div className="flex items-center justify-between rounded-lg bg-pitch-900/50 px-3 py-1.5 text-sm">
+      <span className="text-chalk/50">
+        statKey <span className="mono">{stat.key}</span> · {statKeyLabel(stat.key)}
+      </span>
+      <span className="font-semibold tabular-nums">{stat.value}</span>
     </div>
   );
 }

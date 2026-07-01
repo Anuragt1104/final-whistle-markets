@@ -53,3 +53,40 @@ export function Spinner() {
     <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-grass-400" />
   );
 }
+
+/** Tiny SVG sparkline over a 0..1 series. Colored green/red by net direction. */
+export function Sparkline({
+  series,
+  width = 96,
+  height = 28,
+}: {
+  series: number[];
+  width?: number;
+  height?: number;
+}) {
+  if (series.length < 2) return <div style={{ width, height }} />;
+  const min = Math.min(...series);
+  const max = Math.max(...series);
+  const span = Math.max(1e-6, max - min);
+  const pts = series.map((v, i) => {
+    const x = (i / (series.length - 1)) * width;
+    const y = height - ((v - min) / span) * (height - 4) - 2;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const up = series[series.length - 1] >= series[0];
+  const stroke = up ? "#3ddc84" : "#f87171";
+  return (
+    <svg width={width} height={height} className="overflow-visible">
+      <polyline points={pts.join(" ")} fill="none" stroke={stroke} strokeWidth={1.5} strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function ChangeChip({ delta }: { delta: number }) {
+  const up = delta >= 0;
+  return (
+    <span className={clsx("tabular-nums text-xs font-medium", up ? "text-grass-400" : "text-red-400")}>
+      {up ? "▲" : "▼"} {Math.abs(delta * 100).toFixed(1)}
+    </span>
+  );
+}

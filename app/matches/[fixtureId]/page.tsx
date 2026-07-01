@@ -1,14 +1,16 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import clsx from "clsx";
 import { useApiData } from "@/components/useApiData";
 import { useWallet } from "@/components/WalletProvider";
 import { MarketCard } from "@/components/MarketCard";
 import { MatchTimeline } from "@/components/MatchTimeline";
 import { ReplayControls } from "@/components/ReplayControls";
-import { StatusBadge, Spinner } from "@/components/ui";
-import { relativeKickoff } from "@/lib/format";
+import { Spinner } from "@/components/ui";
+import { countdown, formatUsdc, CATEGORY_TONE } from "@/lib/format";
 import type { FixtureDTO, MarketDTO, PositionDTO, ReplayStateDTO } from "@/lib/dto";
 
 interface MatchResponse {
@@ -22,11 +24,20 @@ interface MatchResponse {
 export default function MatchPage() {
   const { fixtureId } = useParams<{ fixtureId: string }>();
   const { wallet } = useWallet();
-  const { data, loading, error } = useApiData<MatchResponse>(`/api/fixtures/${fixtureId}`);
-  const { data: posData } = useApiData<{ positions: PositionDTO[] }>(
+  const [admin, setAdmin] = useState(false);
+
+  // Admin/historical replay is opt-in (?admin=1) — hidden from the main product.
+  useEffect(() => {
+    const on = new URLSearchParams(window.location.search).get("admin") === "1"
+      || localStorage.getItem("fwm.admin") === "1";
+    if (new URLSearchParams(window.location.search).get("admin") === "1") localStorage.setItem("fwm.admin", "1");
+    setAdmin(on);
+  }, []);
+
+  const { data, error } = useApiData<MatchResponse>(`/api/fixtures/${fixtureId}`);
+  const { data: posData } = useApiData<{ positions: PositionDTO[]; balance: number }>(
     wallet ? `/api/positions?wallet=${wallet}` : null,
   );
-
   const myPositions = (posData?.positions ?? []).filter((p) => p.fixtureId === fixtureId);
 
   if (error) {
@@ -37,11 +48,7 @@ export default function MatchPage() {
     );
   }
   if (!data) {
-    return (
-      <div className="flex items-center gap-2 text-chalk/50">
-        <Spinner /> Loading match…
-      </div>
-    );
+    return <div className="flex items-center gap-2 text-chalk/50"><Spinner /> Loading match…</div>;
   }
 
   const f = data.fixture;
@@ -49,72 +56,75 @@ export default function MatchPage() {
 
   return (
     <div className="space-y-5">
-      <Link href="/" className="text-sm text-chalk/50 hover:text-chalk">
-        ← All fixtures
-      </Link>
+      <div className="flex items-center justify-between">
+        <Link href="/" className="text-sm text-chalk/50 hover:text-chalk">← All fixtures</Link>
+        {wallet && posData && (
+          <span className="chip border border-white/10 bg-white/5 text-chalk/70">
+            Balance <span className="font-semibold text-chalk">{formatUsdc(posData.balance)} mUSDC</span>
+          </span>
+        )}
+      </div>
 
-      {/* Match header */}
+      {/* header */}
       <section className="card overflow-hidden">
         <div className="bg-gradient-to-br from-pitch-600/40 to-transparent p-5">
           <div className="flex items-center justify-between">
             <span className="label">{f.competition}</span>
-            <StatusBadge status={f.status} />
+            <span className={clsx("chip", CATEGORY_TONE[f.category])}>
+              {f.category === "live" && <span className="live-dot h-1.5 w-1.5 rounded-full bg-red-400" />}
+              {f.category === "live" ? `LIVE ${f.minute}'` : f.category === "finished" ? "FULL TIME" : "UPCOMING"}
+            </span>
           </div>
           <div className="mt-3 grid grid-cols-3 items-center gap-2">
-            <div className="text-right">
-              <div className="text-xl font-bold">{f.homeTeam}</div>
-            </div>
+            <div className="text-right text-xl font-bold">{f.homeTeam}</div>
             <div className="text-center">
               {started ? (
                 <div className="text-4xl font-black tabular-nums">
-                  {f.score.home}
-                  <span className="px-2 text-chalk/30">:</span>
-                  {f.score.away}
+                  {f.score.home}<span className="px-2 text-chalk/30">:</span>{f.score.away}
                 </div>
               ) : (
-                <div className="text-sm text-chalk/50">
-                  {relativeKickoff(f.kickoffTime)}
+                <div>
+                  <div className="text-2xl font-bold text-grass-300">{countdown(f.kickoffTime)}</div>
+                  <div className="text-[10px] uppercase tracking-wide text-chalk/40">to kickoff</div>
                 </div>
               )}
               <div className="mt-1 text-xs text-chalk/50">
-                {f.status === "live" ? `${f.minute}' · ${f.gameStateLabel}` : f.gameStateLabel}
+                {f.category === "live" ? `${f.minute}' · ${f.gameStateLabel}` : f.gameStateLabel}
               </div>
             </div>
-            <div className="text-left">
-              <div className="text-xl font-bold">{f.awayTeam}</div>
+            <div className="text-left text-xl font-bold">{f.awayTeam}</div>
+          </div>
+          {started && (
+            <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
+              <MiniStat label="Corners" home={f.corners.home} away={f.corners.away} />
+              <MiniStat label="Yellow" home={f.yellowCards.home} away={f.yellowCards.away} />
+              <MiniStat label="Red" home={f.redCards.home} away={f.redCards.away} />
             </div>
-          </div>
-
-          {/* mini stats */}
-          <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
-            <MiniStat label="Corners" home={f.corners.home} away={f.corners.away} />
-            <MiniStat label="Yellow" home={f.yellowCards.home} away={f.yellowCards.away} />
-            <MiniStat label="Red" home={f.redCards.home} away={f.redCards.away} />
-          </div>
+          )}
         </div>
       </section>
 
-      {data.hasReplay && <ReplayControls fixtureId={f.fixtureId} replay={data.replay} />}
+      {admin && data.hasReplay && <ReplayControls fixtureId={f.fixtureId} replay={data.replay} />}
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
+      <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <section>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-chalk/60">Markets</h2>
-            {loading && <Spinner />}
-          </div>
+          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-chalk/60">Markets</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             {data.markets.map((m) => (
-              <MarketCard
-                key={m.marketId}
-                market={m}
-                myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
-              />
+              <MarketCard key={m.marketId} market={m} myPositions={myPositions.filter((p) => p.marketId === m.marketId)} />
             ))}
           </div>
         </section>
-
-        <aside>
-          <MatchTimeline events={data.timeline} />
+        <aside className="space-y-4">
+          {started ? (
+            <MatchTimeline events={data.timeline} />
+          ) : (
+            <div className="card p-4 text-sm text-chalk/50">
+              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-chalk/60">Kickoff</h3>
+              Markets are open now. Trading stays open through the match and closes at full time, when
+              every market settles from the TxLINE proof.
+            </div>
+          )}
         </aside>
       </div>
     </div>

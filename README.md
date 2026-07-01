@@ -1,8 +1,8 @@
 # 🏁 Final Whistle Markets
 
-**World Cup prediction markets where every payout is backed by a verifiable TxLINE proof receipt — settled on Solana.**
+**Trade the World Cup on a live exchange where every payout is backed by a verifiable TxLINE proof — settled on Solana.**
 
-> No black-box settlement. Every market resolves from a verifiable TxLINE match stat, and every resolved market produces a proof receipt that users and judges can inspect.
+> No black-box settlement. Prices move live like Polymarket/Kalshi, and every resolved market produces a proof receipt users and judges can inspect.
 
 Built for the **TxODDS — Prediction Markets and Settlement** track.
 
@@ -10,128 +10,121 @@ Built for the **TxODDS — Prediction Markets and Settlement** track.
 
 ## What it is
 
-Final Whistle Markets is a full prediction-market app for the FIFA World Cup:
+A prediction **exchange** for the FIFA World Cup:
 
-- **Markets are created from TxLINE fixtures** (match result, total goals, both teams to score, team totals, corners).
-- **Live match state comes from the TxLINE score feed** (replayed from a captured, TxLINE-shaped log so the demo never depends on a live match).
-- **Settlement is proof-backed**: when a match goes final, anyone (a keeper) fetches the TxLINE three-stage Merkle score proof, the app verifies it, computes the outcome from the market's canonical predicate, and unlocks parimutuel payouts.
-- **Every settled market gets a receipt** showing the predicate, the final stats, the proof endpoint, the three Merkle stages, and the daily batch root.
+- **Real World Cup data from TxLINE** — fixtures, live scores, and settlement proofs. The app pulls the real schedule (competition `72`), categorizes every match as **Upcoming / Live / Finished**, and updates in-play scores on a poll.
+- **Live AMM pricing (Polymarket/Kalshi-style)** — each outcome trades as a ¢ price that moves as people buy/sell. Backed by an **LMSR** market maker (`lib/amm.ts`): prices always sum to 100%, the book is always liquid, and shares redeem at **1 mock-USDC** if the outcome wins.
+- **Proof-backed settlement** — when a match is final, anyone (a keeper) settles it: the app fetches the TxLINE three-stage Merkle score proof, resolves the outcome from the market's canonical predicate, and unlocks redemptions. Every settlement writes a **receipt** showing the proof path and the on-chain-anchored root.
+- **Wallet, balances, P&L** — connect a wallet (or use the built-in demo wallet), get mock-USDC, trade, and track a real portfolio.
 
-The settlement engine has two paths, both wired and **honestly labeled in the UI/receipt**:
+Five market templates per fixture: **match result, over 2.5 goals, both teams to score, team 2+ goals, over 10.5 corners.**
 
+### Two settlement paths (both wired, honestly labeled)
 | Mode | What happens | Default |
 |------|--------------|---------|
-| **Off-chain verify** | App fetches the TxLINE proof and verifies the three-stage Merkle chain off-chain, then settles app escrow. | ✅ running default |
-| **On-chain CPI** | The `final_whistle_markets` Anchor program CPIs into TxLINE's `validateStat` instruction; if the proof is invalid the transaction reverts and the market cannot settle falsely. | opt-in (`SETTLEMENT_MODE=on_chain`) |
+| **Off-chain verify** | App fetches the authenticated TxLINE proof (anchored on-chain by Txoracle) and settles app-side escrow. | ✅ running default |
+| **On-chain CPI** | The deployed `final_whistle_markets` Anchor program CPIs into TxLINE's `validateStat`; a bad proof reverts the tx. | opt-in (`SETTLEMENT_MODE=on_chain`) |
 
 ---
 
 ## Quick start
 
 ```bash
-# from this folder
 npm install
 npm run dev            # http://localhost:3000
 ```
 
-That's it — the app runs fully in **replay mode** with seeded World Cup fixtures, **no API key or wallet required**.
-
-Other scripts:
+Runs out of the box in **replay mode** (seeded fixtures, no key needed). To use **real World Cup data**, add a TxLINE World Cup free-tier API token:
 
 ```bash
-npm run test:predicate # deterministic acceptance tests (predicate + Merkle + payouts)
-npm run seed:replay    # print seeded fixtures and their final outcomes
-npm run build          # production build
-npm start              # run the production server
+cp .env.example .env.local
+# set in .env.local:
+TXLINE_SOURCE=live
+TXLINE_API_TOKEN=<your X-Api-Token>
+TXLINE_COMPETITION_ID=72
 ```
 
-### Try the full loop in 90 seconds
-1. Open the app → pick **Brazil vs Argentina**.
-2. Click **Connect wallet** (uses Phantom if installed, else mints a demo wallet).
-3. Back an outcome (e.g. *Brazil win*) with mock USDC.
-4. In the **⏱ Demo replay** bar, press **▶ Play match** (bump speed to 4× / 8×). Watch goals stream in and markets lock at kickoff.
-5. At full time, go to **Keeper** (or the market's **Settle** button) → **Fetch proof & settle**.
-6. Open the **proof receipt** → see the three verified Merkle stages and the resolved outcome.
-7. Back on the market, **Claim** your winnings.
+Other scripts:
+```bash
+npm run test:predicate # 44 deterministic tests: predicate + Merkle + AMM
+npm run build && npm start
+```
+
+### Try it in ~90 seconds
+1. Open the app, hit **Connect wallet** (Phantom, or an auto-generated demo wallet with 5,000 mUSDC).
+2. Pick an **Upcoming** match → a market (e.g. *Match result*).
+3. Select an outcome — a Polymarket-style ticket shows the ¢ price, a live quote (shares + payout-if-win), and quick-buy chips. **Buy** and watch the price move.
+4. Check **Portfolio** for balance, positions, and P&L.
+5. On a **Finished** match, open a market → **Settle from TxLINE proof**, then open the **proof receipt** to see the resolved stat and the on-chain-anchored root.
 
 ---
 
 ## Architecture (one screen)
 
 ```
-TxLINE  ──►  TxlineSource (lib/txline)  ──►  Store (lib/store.ts)  ──►  /api/*  ──►  React UI
- feed         ├─ ReplayTxlineSource           ├─ markets / positions        SSE: /api/stream
- + proofs     └─ LiveTxlineSource             ├─ replay engine (ticker)
-                                              ├─ predicate engine (lib/predicate.ts)
-                                              ├─ Merkle verify (lib/merkle.ts)
-                                              └─ parimutuel payouts (lib/payout.ts)
+TxLINE ──► TxlineSource (lib/txline) ──► Store (lib/store.ts) ──► /api/* ──► React UI
+ real feed  ├─ LiveTxlineSource            ├─ fixtures / markets / holdings   SSE: /api/stream
+ + proofs   └─ ReplayTxlineSource          ├─ LMSR AMM (lib/amm.ts): buy/sell/price
+                                           ├─ wallet balances + P&L
+                                           ├─ predicate engine (lib/predicate.ts)
+                                           └─ settlement: TxLINE proof → resolve → redeem
 
 Solana (optional on-chain mode):
- program/  final_whistle_markets  ──CPI──►  TxLINE Txoracle.validateStat  (devnet 6pW64g…)
-   init_market · deposit · settle_market · claim
+ program/ final_whistle_markets ──CPI──► TxLINE Txoracle.validateStat  (devnet 6pW64g…)
 ```
 
-- **Frontend + backend** are one Next.js (App Router) app. API route handlers are the `market-api`; a server-side ticker is the `replay-runner`/`ingestor`; the in-memory store is the normalization layer.
-- **The TxLINE seam** (`lib/txline/source.ts`) has one interface and two implementations, so the entire settlement path is identical whether data is replayed or live. Flip with `TXLINE_SOURCE=live`.
-- Full detail in **[TECHNICAL.md](TECHNICAL.md)**.
+Frontend + backend are one Next.js (App Router) app. Route handlers are the `market-api`; the store (a `globalThis` singleton) is the live normalization layer; a 30s poller refreshes in-play scores. Full detail in **[TECHNICAL.md](TECHNICAL.md)**.
 
 ### Surfaces
-- `/` — **Fixture lobby** (status, scores, market counts)
-- `/matches/[fixtureId]` — **Match & markets** (entry, live TxLINE timeline, replay controls)
-- `/keeper` — **Permissionless settlement queue** (predicate + stat values + settle)
-- `/receipts` and `/receipts/[marketId]` — **Proof receipts**
+- `/` — **exchange lobby** (Upcoming / Live / Finished tabs, ¢ prices, volume, sparklines)
+- `/matches/[id]` — **trade** a fixture's markets (buy/sell, live quotes, timeline)
+- `/portfolio` — **balance, positions, P&L, redeem**
+- `/keeper` — **permissionless settlement** queue
+- `/receipts` · `/receipts/[id]` — **proof receipts**
 
----
-
-## Going live with TxLINE
-
-The app ships replay-first (demo-safe). To point it at the real feed:
-
-```bash
-cp .env.example .env
-# set:
-TXLINE_SOURCE=live
-TXLINE_API_TOKEN=<your World Cup free-tier API token>
-# optional: TXLINE_COMPETITION_ID, TXLINE_BASE_URL
-```
-
-The live client implements the documented auth flow (`POST /auth/guest/start` → JWT, then `Authorization: Bearer` + `X-Api-Token`) and the fixtures / scores-stream / stat-validation endpoints. See **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)**.
+(Replay controls are admin-only at `?admin=1` — the product itself has no demo replay.)
 
 ---
 
 ## On-chain program (Solana / Anchor)
 
-Source in [`program/`](program/). Program id `8wb9GJyG8SCJD3ScUpaXvf3pinwcU2dJPYLn4VuzHHKQ`.
+Source in [`program/`](program/). Instructions: `initialize_market`, `deposit`,
+`settle_market` (CPI → TxLINE `validateStat`), `claim`.
+
+### 🟢 Live on devnet
+| | Address |
+|---|---|
+| **Program** | [`8wb9GJyG8SCJD3ScUpaXvf3pinwcU2dJPYLn4VuzHHKQ`](https://explorer.solana.com/address/8wb9GJyG8SCJD3ScUpaXvf3pinwcU2dJPYLn4VuzHHKQ?cluster=devnet) |
+| ProgramData | `46xmvb4RTMycq52vRKudH5oBrdk7mZQLzUZT943dZ5JB` |
+| Upgrade authority | `9FD7Eu9X7yykGXR4XTs7nucGoT19mT8sqASiZu85yCph` |
+| **Mock-USDC mint** (6 dp) | [`DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb`](https://explorer.solana.com/address/DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb?cluster=devnet) |
+| TxLINE Txoracle (CPI target) | `6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J` |
 
 ```bash
-cd program
+# The SBF toolchain rejects spaces in the path, so build/deploy from a clean dir:
+cp -r program ~/fwm-program && cd ~/fwm-program
 anchor build
-anchor deploy --provider.cluster devnet
+solana program deploy target/deploy/final_whistle_markets.so \
+  --program-id target/deploy/final_whistle_markets-keypair.json --url devnet
 ```
-
-> ⚠️ The directory name of this checkout contains a space, which the Solana SBF
-> toolchain rejects. Build the `program/` folder from a path without spaces
-> (e.g. `cp -r program ~/fwm-program && cd ~/fwm-program && anchor build`).
-
-Instructions: `initialize_market`, `deposit`, `settle_market` (CPI → `validateStat`), `claim`. See **[TECHNICAL.md](TECHNICAL.md#solana-program)**.
 
 ---
 
 ## Deploy the web app
 
-`next.config.mjs` uses `output: "standalone"`, so any Node host works (Render, Railway, Fly, a VM). The app needs a **single long-lived Node process** (the replay engine + in-memory store live in-process), so prefer a container/VM over per-request serverless.
+`next.config.mjs` uses `output: "standalone"`. The app needs a **single long-lived Node process** (the store + score poller live in-process), so prefer a container/VM (Render, Railway, Fly) over per-request serverless. Set `TXLINE_*` env vars in the host.
 
 ```bash
-npm run build && npm start   # serves the standalone server
+npm run build && npm start
 ```
 
 ---
 
 ## Docs
-- **[TECHNICAL.md](TECHNICAL.md)** — architecture, data flow, predicate model, settlement flow, on-chain status.
-- **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)** — exact endpoints, auth, proof shape, stat-key encoding.
+- **[TECHNICAL.md](TECHNICAL.md)** — architecture, AMM, live integration, settlement, on-chain.
+- **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)** — exact endpoints, auth, proof shape, stat-key encoding (confirmed against the live feed).
 - **[DEMO_SCRIPT.md](DEMO_SCRIPT.md)** — the < 5 min video flow.
-- **[RISKS.md](RISKS.md)** — compliance, fallback modes, known limitations, TxLINE feedback.
+- **[RISKS.md](RISKS.md)** — compliance, fallback modes, limitations, TxLINE feedback.
 
 ---
 
