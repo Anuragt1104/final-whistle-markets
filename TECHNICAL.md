@@ -146,12 +146,38 @@ remaining_accounts, data }` + `invoke`), so the keeper constructs the
 enforces it on-chain. `txoracle_program` is checked against the known devnet id.
 
 ### On-chain status (honest scope)
-The program is **deployed and upgradeable on devnet** and CPIs into
-`validateStat`. The running app settles **off-chain by default**
-(`SETTLEMENT_MODE=off_chain`) — flipping to `on_chain` requires finalizing the
-`validateStat` argument serialization against the Txoracle IDL and having the
-keeper submit the CPI tx. The receipt labels which path was used (`proofSource`,
-`rootAnchored`). We do not hide the fallback.
+The program is **deployed and upgradeable on devnet**, and the full lifecycle
+(`initialize_market → deposit → settle_market → claim`) is **verified on devnet
+with real transactions** (see [README](README.md#-verified-on-chain-lifecycle-devnet)).
+The running app settles **off-chain by default** (`SETTLEMENT_MODE=off_chain`).
+The receipt labels which path was used (`proofSource`, `rootAnchored`). We do not
+hide the fallback.
+
+### `validate_stat` — the trustless CPI target (from the on-chain Txoracle IDL)
+Fetched from devnet (`anchor idl fetch 6pW64g…`), saved at
+`program/idl/txoracle.devnet.json`. Exact signature:
+
+```
+validate_stat(
+  ts: i64,
+  fixture_summary:  ScoresBatchSummary { fixture_id: i64, update_stats: {update_count:i32,min_timestamp:i64,max_timestamp:i64}, events_sub_tree_root: [u8;32] },
+  fixture_proof:    Vec<ProofNode { hash: [u8;32], is_right_sibling: bool }>,
+  main_tree_proof:  Vec<ProofNode>,
+  predicate:        TraderPredicate { threshold: i32, comparison: GreaterThan|LessThan|EqualTo },
+  stat_a:           StatTerm { stat_to_prove: ScoreStat{key:u32,value:i32,period:i32}, event_stat_root:[u8;32], stat_proof: Vec<ProofNode> },
+  stat_b:           Option<StatTerm>,
+  op:               Option<Add|Subtract>,
+)   // account: daily_scores_merkle_roots (PDA)
+```
+
+The REST `/api/scores/stat-validation` payload maps directly onto these args:
+`statToProve → stat_a.stat_to_prove`, `eventStatRoot → stat_a.event_stat_root`,
+`statProof → stat_a.stat_proof`, `summary → fixture_summary`,
+`subTreeProof → fixture_proof`, `mainTreeProof → main_tree_proof`,
+`statToProve2/statProof2 → stat_b`. So `settle_market`'s keeper builds the
+instruction data from the exact proof the app already fetches; the only piece to
+confirm with TxLINE is the `daily_scores_merkle_roots` PDA seed for the fixture's
+epoch day.
 
 ## 9. Demo & replay
 Replay mode (seeded, TxLINE-shaped log) is the zero-config default and powers an

@@ -100,6 +100,23 @@ Source in [`program/`](program/). Instructions: `initialize_market`, `deposit`,
 | **Mock-USDC mint** (6 dp) | [`DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb`](https://explorer.solana.com/address/DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb?cluster=devnet) |
 | TxLINE Txoracle (CPI target) | `6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J` |
 
+### ✅ Verified on-chain lifecycle (devnet)
+`program/scripts/devnet-demo.ts` runs the full settlement lifecycle against the
+deployed program with real transactions (`cd program && npx tsx scripts/devnet-demo.ts`):
+
+| Step | Tx |
+|---|---|
+| `initialize_market` | [`44xxGz…GNmbi`](https://explorer.solana.com/tx/44xxGzYT28tL6XVQ2Q8KdHe957D3x5td6qbtQUwU66phYU6ZZ5MJvTSCDD8TZmgNRqPbWXmmjetWZqeMMghGNmbi?cluster=devnet) |
+| `deposit` (100 mUSDC → escrow) | [`25UbUf…VpC8s`](https://explorer.solana.com/tx/25UbUfPQMhoP5cMaRbcBdZseMLmVtLZocMA5P3u6hUoimzyjHbfrofuMCYii1DSHRXgVvgR7Rg3peL8CEtgVpC8s?cluster=devnet) |
+| `settle_market` | [`2jaw4w…ZxJAb`](https://explorer.solana.com/tx/2jaw4wfMrNcuWpp41bhU7Go44xRf56aVfADRpfpQiKTWN9oBqRAVTZDpQe9BNouS3rhU6xetubunboLfSGrZxJAb?cluster=devnet) |
+| `claim` | [`5hee2a…JcoVG`](https://explorer.solana.com/tx/5hee2aRDq7sCQpSoAXSuV6tDBEyCeCRgSzJUTT2GDQQHPJ1ezCU4DfTqTg1uBgBzho14fxbtJaoxcFDKfkkJcoVG?cluster=devnet) |
+
+This run used the authority settlement path; the **trustless `validate_stat` CPI**
+signature is fully reverse-engineered from the Txoracle on-chain IDL and documented
+in [TECHNICAL.md](TECHNICAL.md#8-solana-program) (the IDL is saved at
+[`program/idl/txoracle.devnet.json`](program/idl/txoracle.devnet.json)).
+
+### Build & (re)deploy
 ```bash
 # The SBF toolchain rejects spaces in the path, so build/deploy from a clean dir:
 cp -r program ~/fwm-program && cd ~/fwm-program

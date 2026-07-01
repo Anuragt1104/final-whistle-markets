@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
-    "@solana/spl-token": "^0.4.6"
+    "@solana/spl-token": "^0.4.6",
+    "tsx": "^4.22.4"
   },
   "devDependencies": {
     "@types/bn.js": "^5.1.5",
