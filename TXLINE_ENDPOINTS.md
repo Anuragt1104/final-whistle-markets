@@ -24,8 +24,16 @@ World Cup), `TXLINE_BASE_URL`, optional `TXLINE_GUEST_JWT`.
 | 2 | `/api/fixtures/snapshot?competitionId=72&startEpochDay=` | GET | Real WC schedule → markets (past + forward windows, deduped) | `listFixtures()` |
 | 3 | `/api/scores/snapshot/{fixtureId}` | GET | Current scores/stats for a fixture (live + final) | `getScores()` |
 | 4 | `/api/scores/stat-validation?fixtureId&seq&statKey&statKey2` | GET | Three-stage Merkle settlement proof | `getStatValidation()` |
+| 5 | `/api/scores/stream` | GET (SSE) | Real-time event stream → live micro-markets (`ingestEvent`) | `streamEvents()` |
 
-Also available and documented: `/api/scores/stream` (SSE live), `/api/scores/historical/{id}` (full sequence), `/api/fixtures/validation` (fixture proofs), `/api/odds/*`.
+Also available and documented: `/api/scores/historical/{id}` (full sequence, fixtures 6h–2wk old; **SSE-framed**, not a JSON array), `/api/fixtures/validation` (fixture proofs), `/api/odds/*`.
+
+### Stream framing (confirmed live)
+Data messages carry `id: <timestamp>:<index>` + `data: {Scores record}`;
+heartbeats are `event: heartbeat`. Resume with the `Last-Event-ID` header. One
+global stream covers all fixtures (optional `?fixtureId=` filter). Frames carry
+`Participant1IsHome`, which we use to map participant-relative stat keys to
+home/away. Under Next.js, fetch the stream with `cache: "no-store"`.
 
 ### ⚠️ Real-feed specifics (things that bit us — now handled)
 - **`StartTime` / `Ts` are milliseconds** → divide by 1000 for unix seconds.

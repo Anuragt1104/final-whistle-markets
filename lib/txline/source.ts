@@ -71,11 +71,23 @@ export interface ScoreState {
   clockRunning: boolean;
 }
 
+/** Handle returned by streamEvents; call to close the stream permanently. */
+export type StreamStop = () => void;
+
+export interface StreamHandlers {
+  /** Called once per SSE data message with the raw Scores record. */
+  onFrame: (raw: any) => void;
+  /** Connection lifecycle notifications ("connected" | "reconnecting" | "stopped"). */
+  onStatus?: (status: string) => void;
+}
+
 export interface TxlineSource {
   readonly mode: "replay" | "live";
   listFixtures(): Promise<NormalizedFixture[]>;
   /** Current normalized scores for a fixture, or null if none available. */
   getScores(fixtureId: string): Promise<ScoreState | null>;
   getStatValidation(args: StatValidationArgs): Promise<ProofResult>;
+  /** Open the real-time scores SSE stream (all fixtures). Live source only. */
+  streamEvents?(handlers: StreamHandlers): StreamStop;
   status(): TxlineStatusInfo;
 }

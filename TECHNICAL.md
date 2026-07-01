@@ -209,6 +209,21 @@ Both replay (seed timeline) and live SSE frames normalize into the same
 Micro settlements are event-resolved (`verified_offchain`); the corresponding
 TxLINE stat proof can reconcile them out-of-band.
 
+### Live SSE pump (real matches)
+In live mode the store opens **one global stream** over `GET /api/scores/stream`
+(`LiveTxlineSource.streamEvents`): an incremental SSE parser (`SseParser`,
+survives frames split across chunks), `Last-Event-ID` resume, reconnect with
+backoff, and JWT refresh on 401 — note `cache: "no-store"` is required or
+Next.js's patched fetch buffers the never-ending body. Frames for tracked
+fixtures normalize through `normalizeLiveFrame` (home/away mapping via each
+frame's `Participant1IsHome`, cached per fixture) into `ingestEvent`. The 30s
+snapshot poll remains as a fallback reconciler and deadline-sweeper, and skips
+any snapshot staler than the stream watermark so it can never roll state back.
+**Verified against a real live match** (Belgium–Senegal): a real
+`high_danger_possession` frame minted the micro and the real shot frame seconds
+later locked+settled it YES. `npm run test:stream` (17 assertions) covers the
+parser, the home/away swap, and the full pipe using verbatim captured frames.
+
 ## 10. Demo & replay
 Replay mode (seeded, TxLINE-shaped log) is the zero-config default and powers an
 admin-only match simulator (`?admin=1`) for demoing the full loop without waiting

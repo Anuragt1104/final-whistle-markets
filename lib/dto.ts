@@ -157,4 +157,6 @@ export interface SourceStatusDTO {
   appVersion: string;
   liveLoading: boolean;
   liveError: string | null;
+  /** True when the real-time TxLINE scores SSE stream is connected. */
+  streamConnected: boolean;
 }

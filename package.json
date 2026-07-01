@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test:predicate": "tsx scripts/test-predicate.ts",
     "test:micro": "tsx scripts/test-micro.ts",
+    "test:stream": "tsx scripts/test-stream.ts",
     "seed:replay": "tsx scripts/print-replay.ts"
   },
   "dependencies": {

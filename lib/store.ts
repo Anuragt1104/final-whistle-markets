@@ -12,7 +12,7 @@ import { APP_VERSION, getConfig, USDC_UNIT } from "./config";
 import { prices as ammPrices, sharesForBudget, sellShares as ammSell } from "./amm";
 import { verifyValidation } from "./merkle";
 import { createMarketsForFixture, createMicroMarket } from "./markets";
-import { normalizeReplayEvent, TRIGGERS, triggerByName } from "./liveEngine";
+import { normalizeLiveFrame, normalizeReplayEvent, TRIGGERS, triggerByName } from "./liveEngine";
 import { resolve } from "./predicate";
 import { gameStateLabel, isFinalGameState, type StatSource } from "./stats";
 import { createTxlineSource, type TxlineSource, type NormalizedFixture, type ScoreState } from "./txline";
@@ -96,6 +96,13 @@ class Store {
   private livePollTimer: NodeJS.Timeout | null = null;
   // Per-fixture high-water mark for the event reducer (Seq monotonicity / dedupe).
   private lastProcessedSeq = new Map<string, number>();
+  // Live SSE pump state (real-time event stream → ingestEvent).
+  private streamStop: (() => void) | null = null;
+  streamConnected = false;
+  // Cached Participant1IsHome per fixture (frames may omit it) + match-clock
+  // estimate for the deadline sweep between events.
+  private p1IsHome = new Map<string, boolean>();
+  private liveClock = new Map<string, { clockSec: number; wallMs: number; running: boolean }>();
 
   replay = {
     activeFixtureId: null as string | null,
@@ -152,6 +159,10 @@ class Store {
   private applyLiveScore(fixtureId: string, s: ScoreState) {
     const f = this.fixtures.get(fixtureId);
     if (!f) return;
+    // The 30s snapshot poll is only a fallback reconciler: if the SSE pump has
+    // already ingested a fresher event, the snapshot is stale — skip it so it
+    // can't roll fixture state backwards.
+    if (s.lastSeq <= (this.lastProcessedSeq.get(fixtureId) ?? 0)) return;
     f.score = s.score;
     f.corners = s.corners;
     f.yellowCards = s.yellowCards;
@@ -224,6 +235,7 @@ class Store {
 
       this.bump();
       this.startLivePoll();
+      this.startLivePump();
     } catch (e: any) {
       this.liveLoading = false;
       this.liveError = e?.message ?? String(e);
@@ -231,9 +243,48 @@ class Store {
     }
   }
 
+  // ── live SSE pump: real-time frames → the same ingestEvent reducer ───────
+  // One global stream covers every fixture; frames for fixtures we track are
+  // normalized (home/away mapping via Participant1IsHome) and ingested — so
+  // micro-markets open/lock/settle on real matches exactly like in replay.
+  private startLivePump() {
+    if (this.streamStop || !this.source.streamEvents) return;
+    this.streamStop = this.source.streamEvents({
+      onFrame: (raw) => {
+        const fixtureId = String(raw?.FixtureId ?? "");
+        if (!this.fixtures.has(fixtureId)) return; // not a tracked fixture
+        if (typeof raw?.Participant1IsHome === "boolean") {
+          this.p1IsHome.set(fixtureId, raw.Participant1IsHome);
+        }
+        const ev = normalizeLiveFrame(fixtureId, raw, this.p1IsHome.get(fixtureId) ?? true);
+        if (ev.clockSec > 0 || ev.clockRunning) {
+          this.liveClock.set(fixtureId, {
+            clockSec: ev.clockSec,
+            wallMs: Date.now(),
+            running: ev.clockRunning,
+          });
+        }
+        this.ingestEvent(ev);
+      },
+      onStatus: (s) => {
+        const connected = s === "connected";
+        if (connected !== this.streamConnected) {
+          this.streamConnected = connected;
+          this.bump();
+        }
+      },
+    });
+  }
+  private stopLivePump() {
+    this.streamStop?.();
+    this.streamStop = null;
+    this.streamConnected = false;
+  }
+
   private startLivePoll() {
     if (this.livePollTimer) return;
-    // Refresh in-play fixtures every 30s so live scores keep moving.
+    // Reconciler: refresh in-play fixtures every 30s (covers stream gaps) and
+    // run the micro deadline sweep against the estimated match clock.
     this.livePollTimer = setInterval(() => void this.pollLive(), 30_000);
   }
   private async pollLive() {
@@ -241,6 +292,14 @@ class Store {
     const live = [...this.fixtures.values()].filter(
       (f) => f.kickoffTime <= now && f.gameState !== 5 && f.status !== "final",
     );
+    // Deadline sweep between events: estimate the clock from the last frame.
+    for (const f of live) {
+      const c = this.liveClock.get(f.fixtureId);
+      if (c?.running) {
+        const estimated = c.clockSec + (Date.now() - c.wallMs) / 1000;
+        this.sweepMicroDeadlines(f.fixtureId, estimated);
+      }
+    }
     for (const f of live) {
       try {
         const s = await this.source.getScores(f.fixtureId);
@@ -896,6 +955,9 @@ class Store {
 
   resetDemo() {
     this.stopTimer();
+    this.stopLivePump();
+    this.liveClock.clear();
+    this.p1IsHome.clear();
     if (this.livePollTimer) {
       clearInterval(this.livePollTimer);
       this.livePollTimer = null;

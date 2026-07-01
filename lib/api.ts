@@ -204,5 +204,6 @@ export function sourceStatusDTO(store: Store): SourceStatusDTO {
     appVersion: APP_VERSION,
     liveLoading: store.liveLoading,
     liveError: store.liveError,
+    streamConnected: store.streamConnected,
   };
 }

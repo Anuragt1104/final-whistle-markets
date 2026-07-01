@@ -21,9 +21,48 @@ import type {
   ProofResult,
   ScoreState,
   StatValidationArgs,
+  StreamHandlers,
+  StreamStop,
   TxlineSource,
   TxlineStatusInfo,
 } from "./source";
+
+// ── SSE framing ──────────────────────────────────────────────────────────────
+// TxLINE streams (live /api/scores/stream AND the historical endpoint) are
+// SSE-framed: blocks of `id:` / `event:` / `data:` lines separated by blank
+// lines. This incremental parser survives frames split across network chunks.
+
+export interface SseEvent {
+  id?: string;
+  event?: string;
+  data?: string;
+}
+
+export class SseParser {
+  private buffer = "";
+
+  /** Feed a chunk of text; returns the complete events it terminated. */
+  push(chunk: string): SseEvent[] {
+    this.buffer += chunk;
+    const events: SseEvent[] = [];
+    let sep: number;
+    // A blank line terminates an event block ("\n\n"; tolerate CRLF).
+    while ((sep = this.buffer.search(/\r?\n\r?\n/)) !== -1) {
+      const rawBlock = this.buffer.slice(0, sep);
+      this.buffer = this.buffer.slice(sep).replace(/^\r?\n\r?\n/, "");
+      const ev: SseEvent = {};
+      for (const line of rawBlock.split(/\r?\n/)) {
+        const m = line.match(/^(id|event|data):\s?(.*)$/);
+        if (!m) continue;
+        if (m[1] === "data") ev.data = ev.data === undefined ? m[2] : `${ev.data}\n${m[2]}`;
+        else if (m[1] === "id") ev.id = m[2];
+        else ev.event = m[2];
+      }
+      if (ev.id !== undefined || ev.event !== undefined || ev.data !== undefined) events.push(ev);
+    }
+    return events;
+  }
+}
 
 interface LiveConfig {
   baseUrl: string;
@@ -216,6 +255,78 @@ export class LiveTxlineSource implements TxlineSource {
       anchored: true,
       source: "live",
       endpoint: `${this.cfg.baseUrl}/api/scores/stat-validation${qs}`,
+    };
+  }
+
+  /**
+   * Open the real-time scores stream (all fixtures) and deliver each Scores
+   * record to `onFrame`. Reconnects with backoff and resumes via Last-Event-ID;
+   * a JWT expiry mid-stream triggers a refresh on the next attempt. Returns a
+   * stop function that closes the stream permanently.
+   */
+  streamEvents(handlers: StreamHandlers): StreamStop {
+    let stopped = false;
+    let controller: AbortController | null = null;
+    let lastEventId: string | undefined;
+    let backoffMs = 1_000;
+
+    const run = async () => {
+      while (!stopped) {
+        try {
+          const jwt = await this.ensureJwt();
+          controller = new AbortController();
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${jwt}`,
+            "X-Api-Token": this.cfg.apiToken,
+            Accept: "text/event-stream",
+          };
+          if (lastEventId) headers["Last-Event-ID"] = lastEventId;
+          // cache:"no-store" is REQUIRED under Next.js: its patched fetch
+          // otherwise buffers the (never-ending) SSE body for its data cache.
+          const res = await fetch(`${this.cfg.baseUrl}/api/scores/stream`, {
+            headers,
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (res.status === 401) {
+            this.jwt = undefined; // force refresh next attempt
+            throw new Error("stream 401 — refreshing JWT");
+          }
+          if (!res.ok || !res.body) throw new Error(`stream failed: ${res.status}`);
+
+          handlers.onStatus?.("connected");
+          backoffMs = 1_000; // reset backoff on a good connection
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          const parser = new SseParser();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done || stopped) break;
+            for (const ev of parser.push(decoder.decode(value, { stream: true }))) {
+              if (ev.id) lastEventId = ev.id;
+              if (ev.event === "heartbeat" || ev.data === undefined) continue;
+              try {
+                handlers.onFrame(JSON.parse(ev.data));
+              } catch {
+                /* malformed frame — skip */
+              }
+            }
+          }
+        } catch {
+          /* fall through to reconnect */
+        }
+        if (stopped) break;
+        handlers.onStatus?.("reconnecting");
+        await new Promise((r) => setTimeout(r, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 30_000);
+      }
+      handlers.onStatus?.("stopped");
+    };
+    void run();
+
+    return () => {
+      stopped = true;
+      controller?.abort();
     };
   }
 

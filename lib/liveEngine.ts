@@ -39,17 +39,48 @@ export function normalizeReplayEvent(fixtureId: string, re: ReplayEvent): MatchE
 }
 
 /** Convert a live TxLINE SSE Scores frame into a normalized MatchEvent.
- *  NOTE: assumes participant1 == home (true for the seed; live must confirm
- *  Participant1IsHome per fixture — see RISKS.md). */
-export function normalizeLiveFrame(fixtureId: string, raw: any): MatchEvent {
+ *
+ *  TxLINE composite keys are participant-relative (odd = participant1, even =
+ *  participant2) while MatchEvent.stats is home/away-relative (odd = home).
+ *  Frames carry `Participant1IsHome`; when participant1 is the AWAY side we
+ *  swap each odd/even pair and flip the Participant index. `p1IsHomeFallback`
+ *  covers frames that omit the flag (cached per fixture by the caller).
+ */
+export function normalizeLiveFrame(
+  fixtureId: string,
+  raw: any,
+  p1IsHomeFallback = true,
+): MatchEvent {
+  const p1IsHome: boolean =
+    typeof raw?.Participant1IsHome === "boolean" ? raw.Participant1IsHome : p1IsHomeFallback;
+
   const stats: Record<number, number> = {};
   if (raw?.Stats && typeof raw.Stats === "object") {
     for (const [k, v] of Object.entries(raw.Stats)) {
       const nk = Number(k);
-      if (Number.isFinite(nk)) stats[nk] = Number(v) || 0;
+      if (!Number.isFinite(nk)) continue;
+      const value = Number(v) || 0;
+      if (p1IsHome) {
+        stats[nk] = value;
+      } else {
+        // swap each odd/even pair within the same period block
+        const base = nk % 1000;
+        const period = nk - base;
+        const swapped = base % 2 === 1 ? period + base + 1 : period + base - 1;
+        stats[swapped] = value;
+      }
     }
   }
+
+  const rawParticipant = raw?.Participant === 1 || raw?.Participant === 2 ? raw.Participant : 0;
+  const participant = (
+    rawParticipant === 0 ? 0 : p1IsHome ? rawParticipant : rawParticipant === 1 ? 2 : 1
+  ) as 0 | 1 | 2;
+
   const statusId = Number(raw?.StatusId) || 0;
+  // Feed StatusId: 1=1st half, 3=half time, 4=2nd half, 5=full time.
+  // Our game-phase vocabulary: 2=1st half, 3=HT, 4=2nd half, 5=FT.
+  const gameState = statusId >= 3 ? statusId : statusId >= 1 ? 2 : 1;
   return {
     fixtureId,
     seq: Number(raw?.Seq) || 0,
@@ -57,9 +88,9 @@ export function normalizeLiveFrame(fixtureId: string, raw: any): MatchEvent {
     clockSec: Number(raw?.Clock?.Seconds) || 0,
     clockRunning: !!raw?.Clock?.Running,
     action: String(raw?.Action ?? "update"),
-    participant: ((raw?.Participant === 1 || raw?.Participant === 2 ? raw.Participant : 0) as 0 | 1 | 2),
+    participant,
     statusId,
-    gameState: statusId === 5 ? 5 : statusId >= 1 ? 2 : 1,
+    gameState,
     stats,
   };
 }
