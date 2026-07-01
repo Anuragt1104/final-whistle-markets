@@ -1,0 +1,200 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Shared domain types for Final Whistle Markets.
+//
+// The model is "predicate-first": a market is a human-readable wrapper around a
+// canonical predicate that resolves deterministically from TxLINE score stats.
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type FixtureStatus =
+  | "upcoming"
+  | "open"
+  | "locked"
+  | "live"
+  | "final";
+
+export type MarketStatus =
+  | "open" // accepting positions
+  | "locked" // kickoff / lock time passed
+  | "live" // match in progress
+  | "settlement_ready" // match final, proof can be fetched
+  | "proof_pending" // settlement attempted, proof not yet available
+  | "settled"; // outcome resolved, payouts claimable
+
+/** Comparison operators supported by the predicate engine and the on-chain validateStat. */
+export type Comparison = ">" | ">=" | "==" | "<" | "<=";
+
+/** How two stat references are combined before comparison. `single` ignores stat2. */
+export type StatCombinator = "single" | "add" | "subtract";
+
+export type MarketTemplate =
+  | "match_result"
+  | "total_goals_over"
+  | "team_total_goals"
+  | "both_teams_to_score"
+  | "corners_over";
+
+/**
+ * A canonical, deterministic settlement rule.
+ *
+ * `statRefs` are TxLINE composite stat keys (see lib/stats.ts): key = period*1000 + base.
+ * The engine computes `combine(stat1, stat2) <comparison> threshold`. For multi-outcome
+ * markets (match_result, both_teams_to_score) the engine has bespoke logic and
+ * `winnerMapping` documents the outcome→condition relationship in plain language.
+ */
+export interface Predicate {
+  type: MarketTemplate;
+  fixtureId: string;
+  /** Composite TxLINE stat keys, e.g. [1, 2] = full-match goals for p1 & p2. */
+  statRefs: number[];
+  combinator: StatCombinator;
+  comparison: Comparison;
+  threshold: number;
+  period: "full_time";
+  /** outcomeId -> human readable condition */
+  winnerMapping: Record<string, string>;
+  /** Stable, machine-comparable string used in receipts and hashing. */
+  canonicalString: string;
+}
+
+export interface Outcome {
+  id: string; // e.g. "home", "yes"
+  label: string; // e.g. "Brazil to win"
+}
+
+export interface Fixture {
+  fixtureId: string;
+  competitionId: number;
+  competition: string;
+  homeTeamId: number;
+  homeTeam: string;
+  awayTeamId: number;
+  awayTeam: string;
+  kickoffTime: number; // unix seconds
+  status: FixtureStatus;
+  txlineSource: "replay" | "live";
+  // Live, normalized match state (updated by the ingestor / replay engine).
+  minute: number;
+  gameState: number; // TxLINE game phase id (1..19)
+  gameStateLabel: string;
+  score: { home: number; away: number };
+  corners: { home: number; away: number };
+  yellowCards: { home: number; away: number };
+  redCards: { home: number; away: number };
+  // Latest TxLINE score-event sequence number observed for this fixture.
+  lastSeq: number;
+}
+
+export interface Market {
+  marketId: string;
+  fixtureId: string;
+  template: MarketTemplate;
+  title: string;
+  ruleText: string; // plain-language rule
+  outcomes: Outcome[];
+  predicate: Predicate;
+  lockTime: number; // unix seconds, normally = kickoff
+  status: MarketStatus;
+  // Parimutuel pools keyed by outcome id (in mock-USDC base units, 6 decimals).
+  pools: Record<string, number>;
+  escrowAddress: string; // PDA (real on-chain) or simulated address
+  settlementReceiptId?: string;
+  winningOutcome?: string;
+  createdAt: number;
+}
+
+export type ClaimStatus = "open" | "won" | "lost" | "claimed";
+
+export interface Position {
+  positionId: string;
+  marketId: string;
+  fixtureId: string;
+  wallet: string;
+  outcome: string;
+  amount: number; // mock-USDC base units (6 decimals)
+  createdAt: number;
+  claimStatus: ClaimStatus;
+  payout?: number; // base units, set at settlement for winners
+  claimTx?: string;
+}
+
+export interface MerkleNode {
+  hash: string; // hex
+  isRightSibling: boolean;
+}
+
+export interface StatToProve {
+  key: number;
+  value: number;
+  period: number;
+}
+
+/**
+ * Mirrors TxLINE's /api/scores/stat-validation `ScoresStatValidation` payload:
+ * a three-stage proof linking an individual stat → fixture event subtree → main
+ * daily batch root (the root that is anchored on-chain in the Txoracle program).
+ */
+export interface ScoresStatValidation {
+  ts: number;
+  statToProve: StatToProve;
+  eventStatRoot: string;
+  summary: {
+    fixtureId: number;
+    updateStats: {
+      updateCount: number;
+      minTimestamp: number;
+      maxTimestamp: number;
+    };
+    eventStatsSubTreeRoot: string;
+  };
+  statProof: MerkleNode[];
+  subTreeProof: MerkleNode[];
+  mainTreeProof: MerkleNode[];
+  statToProve2?: StatToProve;
+  statProof2?: MerkleNode[];
+}
+
+export type ValidationStatus =
+  | "unverified"
+  | "verified_offchain"
+  | "verified_onchain"
+  | "failed"
+  | "proof_unavailable";
+
+export interface SettlementReceipt {
+  receiptId: string;
+  marketId: string;
+  fixtureId: string;
+  competition: string;
+  matchName: string;
+  ruleText: string;
+  predicate: Predicate;
+  finalStats: Record<string, number>; // human label -> value
+  // Proof material
+  txlineProofRef: string; // endpoint/source string
+  proofSource: "replay" | "live";
+  validation: ScoresStatValidation;
+  merkleRoot: string; // hex of the main/daily root
+  rootAnchored: boolean; // true when root is a real on-chain Txoracle root
+  validationStatus: ValidationStatus;
+  validationTx?: string; // Solana tx of validateStat (on-chain mode)
+  settlementTx?: string; // Solana tx of settle_market (on-chain mode)
+  winningOutcome: string;
+  payoutSummary: {
+    totalPool: number;
+    winningPool: number;
+    losingPool: number;
+    winners: number;
+  };
+  createdAt: number;
+  appVersion: string;
+}
+
+export interface ReplayState {
+  fixtureId: string | null;
+  playing: boolean;
+  speed: number; // ticks-per-real-second multiplier
+  clock: number; // simulated match minute
+  cursor: number; // index into the event timeline
+  totalEvents: number;
+  finished: boolean;
+}

@@ -1,0 +1,242 @@
+"use client";
+
+import { useState } from "react";
+import clsx from "clsx";
+import { Mono } from "./ui";
+import { formatUsdc, shortHash } from "@/lib/format";
+import { statKeyLabel } from "@/lib/stats";
+import type { MerkleNode } from "@/lib/types";
+import type { ReceiptDTO } from "@/lib/dto";
+
+const VALIDATION_LABEL: Record<string, string> = {
+  verified_offchain: "Verified · off-chain proof check",
+  verified_onchain: "Verified · on-chain validateStat",
+  failed: "Verification failed",
+  proof_unavailable: "Proof unavailable",
+  unverified: "Unverified",
+};
+const VALIDATION_TONE: Record<string, string> = {
+  verified_offchain: "bg-grass-500/15 text-grass-300 border-grass-500/30",
+  verified_onchain: "bg-grass-500/15 text-grass-300 border-grass-500/30",
+  failed: "bg-red-500/15 text-red-300 border-red-500/30",
+  proof_unavailable: "bg-orange-500/15 text-orange-300 border-orange-500/30",
+  unverified: "bg-white/10 text-chalk/60 border-white/10",
+};
+
+export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
+  const v = receipt.verification;
+  const created = new Date(receipt.createdAt * 1000).toUTCString();
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="card overflow-hidden">
+        <div className="bg-gradient-to-br from-grass-600/20 to-transparent p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="label">Settlement receipt</div>
+              <h1 className="text-xl font-bold">{receipt.matchName}</h1>
+              <p className="text-sm text-chalk/60">{receipt.competition}</p>
+            </div>
+            <div className="text-right">
+              <span
+                className={clsx(
+                  "chip border",
+                  VALIDATION_TONE[receipt.validationStatus] ?? VALIDATION_TONE.unverified,
+                )}
+              >
+                {VALIDATION_LABEL[receipt.validationStatus] ?? receipt.validationStatus}
+              </span>
+            </div>
+          </div>
+          <div className="mt-3 inline-flex items-center gap-2 rounded-xl border border-grass-500/30 bg-grass-500/10 px-3 py-2">
+            <span className="text-chalk/60">Resolved outcome:</span>
+            <span className="font-semibold text-grass-300">{receipt.outcomeLabel}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Rule & final stats */}
+      <Section title="Market rule & final stats">
+        <Field label="Rule">{receipt.ruleText}</Field>
+        <Field label="Canonical predicate">
+          <Mono className="text-chalk/80">{receipt.predicate.canonicalString}</Mono>
+        </Field>
+        <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+          {Object.entries(receipt.finalStats).map(([k, val]) => (
+            <div key={k} className="flex items-center justify-between rounded-lg bg-pitch-900/50 px-3 py-1.5 text-sm">
+              <span className="text-chalk/50">{k}</span>
+              <span className="font-semibold tabular-nums">{val}</span>
+            </div>
+          ))}
+        </div>
+      </Section>
+
+      {/* Proof chain */}
+      <Section title="TxLINE proof chain">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Field label="Proof source">
+            {receipt.proofSource === "live" ? "TxLINE live API" : "TxLINE-shaped replay"}
+          </Field>
+          <Field label="Batch root anchored on-chain?">
+            {receipt.rootAnchored ? (
+              <span className="text-grass-300">Yes — Txoracle daily root</span>
+            ) : (
+              <span className="text-whistle">No — app-generated (replay mode)</span>
+            )}
+          </Field>
+        </div>
+        <Field label="Proof endpoint">
+          <Mono className="text-chalk/70">{receipt.txlineProofRef}</Mono>
+        </Field>
+        <Field label="Daily batch Merkle root">
+          <Mono className="text-chalk/80">{receipt.merkleRoot}</Mono>
+        </Field>
+
+        <div className="mt-3 space-y-2">
+          <ProofStage
+            ok={v.stage1StatToEvent}
+            title="Stage 1 — stat leaf → event stat root"
+            detail={`statKey ${receipt.validation.statToProve.key} (${statKeyLabel(
+              receipt.validation.statToProve.key,
+            )}) = ${receipt.validation.statToProve.value}`}
+          />
+          {v.stage1Stat2ToEvent !== null && receipt.validation.statToProve2 && (
+            <ProofStage
+              ok={v.stage1Stat2ToEvent}
+              title="Stage 1b — second stat leaf → event stat root"
+              detail={`statKey ${receipt.validation.statToProve2.key} (${statKeyLabel(
+                receipt.validation.statToProve2.key,
+              )}) = ${receipt.validation.statToProve2.value}`}
+            />
+          )}
+          <ProofStage
+            ok={v.stage2EventToSubtree}
+            title="Stage 2 — event root → fixture sub-tree root"
+            detail={`eventStatRoot ${shortHash(receipt.validation.eventStatRoot)} → ${shortHash(
+              receipt.validation.summary.eventStatsSubTreeRoot,
+            )}`}
+          />
+          <ProofStage
+            ok={v.stage3SummaryToRoot}
+            title="Stage 3 — fixture summary → daily batch root"
+            detail={`reconstructed ${shortHash(v.reconstructedRoot)} = expected ${shortHash(
+              v.expectedRoot,
+            )}`}
+          />
+        </div>
+
+        <ProofPaths validation={receipt.validation} />
+      </Section>
+
+      {/* On-chain */}
+      <Section title="On-chain settlement">
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Field label="validateStat tx">
+            {receipt.validationTx ? <Mono>{receipt.validationTx}</Mono> : <span className="text-chalk/40">off-chain verify (demo mode)</span>}
+          </Field>
+          <Field label="Settlement tx">
+            {receipt.settlementTx ? <Mono>{receipt.settlementTx}</Mono> : <span className="text-chalk/40">off-chain (demo mode)</span>}
+          </Field>
+        </div>
+      </Section>
+
+      {/* Payout */}
+      <Section title="Payout">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <PayoutStat label="Total pool" value={`${formatUsdc(receipt.payoutSummary.totalPool)} mUSDC`} />
+          <PayoutStat label="Winning pool" value={`${formatUsdc(receipt.payoutSummary.winningPool)} mUSDC`} />
+          <PayoutStat label="Losing pool" value={`${formatUsdc(receipt.payoutSummary.losingPool)} mUSDC`} />
+          <PayoutStat label="Winning positions" value={String(receipt.payoutSummary.winners)} />
+        </div>
+      </Section>
+
+      <div className="px-1 text-[11px] text-chalk/30">
+        Receipt <Mono>{receipt.receiptId}</Mono> · {created} · app v{receipt.appVersion}
+      </div>
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="card p-4">
+      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-chalk/60">{title}</h2>
+      <div className="space-y-2">{children}</div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="label">{label}</div>
+      <div className="text-sm text-chalk/90">{children}</div>
+    </div>
+  );
+}
+
+function PayoutStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg bg-pitch-900/50 px-3 py-2">
+      <div className="label">{label}</div>
+      <div className="font-semibold">{value}</div>
+    </div>
+  );
+}
+
+function ProofStage({ ok, title, detail }: { ok: boolean; title: string; detail: string }) {
+  return (
+    <div
+      className={clsx(
+        "flex items-start gap-2 rounded-lg border px-3 py-2",
+        ok ? "border-grass-500/20 bg-grass-500/5" : "border-red-500/20 bg-red-500/5",
+      )}
+    >
+      <span className={ok ? "text-grass-400" : "text-red-400"}>{ok ? "✓" : "✗"}</span>
+      <div>
+        <div className="text-sm font-medium">{title}</div>
+        <Mono className="text-chalk/50">{detail}</Mono>
+      </div>
+    </div>
+  );
+}
+
+function ProofPaths({ validation }: { validation: ReceiptDTO["validation"] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-3">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="text-xs text-grass-400 hover:underline"
+      >
+        {open ? "Hide" : "Show"} raw Merkle proof paths
+      </button>
+      {open && (
+        <div className="mt-2 space-y-3">
+          <PathList title="statProof" nodes={validation.statProof} />
+          {validation.statProof2 && <PathList title="statProof2" nodes={validation.statProof2} />}
+          <PathList title="subTreeProof" nodes={validation.subTreeProof} />
+          <PathList title="mainTreeProof" nodes={validation.mainTreeProof} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PathList({ title, nodes }: { title: string; nodes: MerkleNode[] }) {
+  return (
+    <div className="rounded-lg bg-pitch-900/50 p-2">
+      <div className="label mb-1">{title} ({nodes.length})</div>
+      <ol className="space-y-0.5">
+        {nodes.map((n, i) => (
+          <li key={i} className="flex items-center gap-2 text-[11px]">
+            <span className="text-chalk/30">{n.isRightSibling ? "R" : "L"}</span>
+            <Mono className="text-chalk/60">{n.hash}</Mono>
+          </li>
+        ))}
+        {nodes.length === 0 && <li className="text-[11px] text-chalk/30">(empty)</li>}
+      </ol>
+    </div>
+  );
+}

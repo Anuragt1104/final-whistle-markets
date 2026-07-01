@@ -1,0 +1,42 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.js
+
+# next.js
+/.next/
+/out/
+next-env.d.ts
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# local env files
+.env
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+# anchor / solana
+program/.anchor
+program/target
+program/test-ledger
+**/*.rs.bk
+
+# runtime store snapshot
+/.data
+
+# design-sync (tooling scratch: preview mirrors, shims, machine state)
+/.ds-sync/
+/ds-bundle/
+/.design-sync/
