@@ -89,14 +89,45 @@ export interface PricePoint {
   p: Record<string, number>; // outcome id -> price in [0,1]
 }
 
+/**
+ * A normalized TxLINE score event — the single input to the live micro-market
+ * reducer (store.ingestEvent). Produced from either a replay timeline or a live
+ * SSE frame. `stats` uses TxLINE composite keys (period*1000 + base).
+ */
+export interface MatchEvent {
+  fixtureId: string;
+  seq: number;
+  tsMs: number;
+  clockSec: number;
+  clockRunning: boolean;
+  action: string;
+  participant: 0 | 1 | 2; // 1=home, 2=away, 0=neutral/none
+  statusId: number; // 1..4 in-play, 5=full time
+  stats: Record<number, number>; // composite key -> value
+  gameState?: number; // optional replay hint (1..5)
+}
+
+/** Ephemeral, event-triggered micro-market state (penalty, corner, VAR, …). */
+export interface MicroMarketMeta {
+  rule: string; // trigger rule name
+  question: string;
+  participant: 0 | 1 | 2; // side the market is about
+  openedSeq: number;
+  openedClockSec: number;
+  deadlineClockSec: number; // openedClockSec + windowSec
+  baselineStats: Record<number, number>; // stats snapshot at open
+  lockSeq?: number;
+  resolvedOutcome?: "yes" | "no";
+}
+
 export interface Market {
   marketId: string;
   fixtureId: string;
-  template: MarketTemplate;
+  template?: MarketTemplate; // undefined for micro-markets
   title: string;
   ruleText: string; // plain-language rule
   outcomes: Outcome[];
-  predicate: Predicate;
+  predicate?: Predicate; // undefined for micro-markets (event-resolved)
   lockTime: number; // unix seconds, normally = kickoff
   status: MarketStatus;
   // LMSR automated market maker state (see lib/amm.ts).
@@ -108,6 +139,9 @@ export interface Market {
   settlementReceiptId?: string;
   winningOutcome?: string;
   createdAt: number;
+  // Live micro-markets (event-triggered, ephemeral). "fixed" = the standard slate.
+  kind?: "fixed" | "micro";
+  micro?: MicroMarketMeta;
 }
 
 export type ClaimStatus = "open" | "won" | "lost" | "claimed";

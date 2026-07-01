@@ -179,11 +179,41 @@ instruction data from the exact proof the app already fetches; the only piece to
 confirm with TxLINE is the `daily_scores_merkle_roots` PDA seed for the fixture's
 epoch day.
 
-## 9. Demo & replay
+## 9. Live micro-markets (event-driven)
+
+Beyond the fixed slate, **micro-markets open dynamically from the live event
+stream and lock the instant the situation resolves** — e.g. a `penalty` event
+spawns *"Will this penalty be scored?"* (Yes/No), which locks on the very event
+that resolves the spot-kick. Four trigger rules ship (`lib/liveEngine.ts`):
+`penalty_scored`, `corner_to_goal` (45s window), `danger_to_shot` (30s window,
+from `high_danger_possession`), and `var_overturn` — all built on the **real
+TxLINE action vocabulary** confirmed against the live feed.
+
+### The fairness guarantee is structural, not timing-based
+All events funnel into `store.ingestEvent(ev)` (`lib/store.ts`), a **synchronous
+5-phase reducer**: ⓪ per-fixture `Seq` dedupe → ① apply aggregates (fixed-slate
+sweep skips micros) → ② **LOCK** every open micro whose resolver arrived →
+③ settle the just-locked micros from the event vs. their open-time baseline →
+④ open new micros → ⑤ single `bump()`. Because `buy()`/`sell()` are synchronous
+(no `await` between the `isTradable` check and the mutation) and Node runs one
+event loop, **no trade can interleave between "outcome revealed" and "market
+locked"** — a post-lock trade is rejected 409, guaranteed. Locks are defined on
+feed events and match-clock deltas (never wall-clock), a deadline sweep
+settles quiet windows NO (it can only lock, never re-open), and out-of-window
+goals resolve NO. Proven by `npm run test:micro` (19 assertions, including
+post-lock-buy-throws and Seq-replay dedupe). Boundary: this holds for a single
+Node process — horizontal scaling would need a shared sequencer.
+
+Both replay (seed timeline) and live SSE frames normalize into the same
+`MatchEvent` shape, so the demo and the live feed exercise the identical path.
+Micro settlements are event-resolved (`verified_offchain`); the corresponding
+TxLINE stat proof can reconcile them out-of-band.
+
+## 10. Demo & replay
 Replay mode (seeded, TxLINE-shaped log) is the zero-config default and powers an
 admin-only match simulator (`?admin=1`) for demoing the full loop without waiting
 on a live match. In the product itself there is no replay — finished matches show
 results + settle, live matches poll, upcoming show countdowns.
 
-## 10. Known limitations & feedback
+## 11. Known limitations & feedback
 See **[RISKS.md](RISKS.md)**.

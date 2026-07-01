@@ -7,7 +7,8 @@ import { PublicKey } from "@solana/web3.js";
 import { USDC_UNIT } from "./config";
 import { prices as ammPrices } from "./amm";
 import { buildMarketSpec, type BuildOptions } from "./predicate";
-import type { Fixture, Market, MarketTemplate, PricePoint } from "./types";
+import type { TriggerRule } from "./liveEngine";
+import type { Fixture, Market, MarketTemplate, MatchEvent, PricePoint } from "./types";
 
 /** Deterministic, valid 32-byte address standing in for the market escrow PDA. */
 export function deriveEscrowAddress(marketId: string): string {
@@ -171,4 +172,55 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
   }
 
   return { markets };
+}
+
+/**
+ * Mint an ephemeral live micro-market from a trigger + the opening event.
+ * Small LMSR `b` makes prices swing hard for drama; starts at the rule's prior.
+ * Status starts "live" (tradable); the reducer locks it on the resolving event.
+ */
+export function createMicroMarket(
+  fixture: Fixture,
+  rule: TriggerRule,
+  ev: MatchEvent,
+  createdAt: number,
+): Market {
+  const marketId = `micro-${fixture.fixtureId}-${rule.name}-${ev.seq}`;
+  const b = 50;
+  const outcomes = [
+    { id: "yes", label: "Yes" },
+    { id: "no", label: "No" },
+  ];
+  const target = normalize([Math.max(0.05, rule.prior), Math.max(0.05, 1 - rule.prior)]);
+  const qArr = qFromPrices(target, b);
+  const pNow = ammPrices(qArr, b);
+
+  const side = ev.participant === 2 ? fixture.awayTeam : ev.participant === 1 ? fixture.homeTeam : "";
+  const title = side ? `${side}: ${rule.question}` : rule.question;
+
+  return {
+    marketId,
+    fixtureId: fixture.fixtureId,
+    title,
+    ruleText: rule.question,
+    outcomes,
+    lockTime: fixture.kickoffTime,
+    status: "live",
+    kind: "micro",
+    micro: {
+      rule: rule.name,
+      question: rule.question,
+      participant: ev.participant,
+      openedSeq: ev.seq,
+      openedClockSec: ev.clockSec,
+      deadlineClockSec: ev.clockSec + rule.windowSec,
+      baselineStats: { ...ev.stats },
+    },
+    q: { yes: qArr[0], no: qArr[1] },
+    b,
+    volume: 0,
+    priceHistory: [{ t: createdAt, p: { yes: pNow[0], no: pNow[1] } }],
+    escrowAddress: deriveEscrowAddress(marketId),
+    createdAt,
+  };
 }

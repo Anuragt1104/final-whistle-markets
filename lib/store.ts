@@ -11,7 +11,8 @@
 import { APP_VERSION, getConfig, USDC_UNIT } from "./config";
 import { prices as ammPrices, sharesForBudget, sellShares as ammSell } from "./amm";
 import { verifyValidation } from "./merkle";
-import { createMarketsForFixture } from "./markets";
+import { createMarketsForFixture, createMicroMarket } from "./markets";
+import { normalizeReplayEvent, TRIGGERS, triggerByName } from "./liveEngine";
 import { resolve } from "./predicate";
 import { gameStateLabel, isFinalGameState, type StatSource } from "./stats";
 import { createTxlineSource, type TxlineSource, type NormalizedFixture, type ScoreState } from "./txline";
@@ -19,6 +20,7 @@ import { getSeedFixture, SEED_FIXTURES, type ReplayEvent } from "./seed/fixtures
 import type {
   Fixture,
   Market,
+  MatchEvent,
   Position,
   ReplayState,
   SettlementReceipt,
@@ -92,6 +94,8 @@ class Store {
   private subscribers = new Set<(v: number) => void>();
   private settling = new Set<string>();
   private livePollTimer: NodeJS.Timeout | null = null;
+  // Per-fixture high-water mark for the event reducer (Seq monotonicity / dedupe).
+  private lastProcessedSeq = new Map<string, number>();
 
   replay = {
     activeFixtureId: null as string | null,
@@ -169,7 +173,7 @@ class Store {
     f.status = finished ? "final" : live ? "live" : "open";
     f.minute = live ? s.minute : finished ? Math.max(s.minute, 90) : 0;
     for (const m of this.marketsForFixture(fixtureId)) {
-      if (m.status === "settled") continue;
+      if (m.kind === "micro" || m.status === "settled") continue; // micros own their lifecycle
       m.status = finished ? "settlement_ready" : live ? "live" : "open";
     }
   }
@@ -256,6 +260,7 @@ class Store {
     this.receipts.clear();
     this.accounts.clear();
     this.settleErrors.clear();
+    this.lastProcessedSeq.clear(); // else post-reset replay events get deduped
 
     SEED_FIXTURES.forEach((sf, idx) => {
       const finished = idx < FINISHED_COUNT;
@@ -376,9 +381,10 @@ class Store {
       .sort((a, b) => a.fixtureId.localeCompare(b.fixtureId));
   }
 
-  /** Markets accept trades until the match is final. */
+  /** Markets accept trades until locked/final. `locked` covers micro-markets
+   *  whose resolving event has arrived — trading is closed the same JS turn. */
   isTradable(market: Market): boolean {
-    return !["settlement_ready", "proof_pending", "settled"].includes(market.status);
+    return !["locked", "settlement_ready", "proof_pending", "settled"].includes(market.status);
   }
 
   // ── wallet accounts ──────────────────────────────────────────────────────
@@ -525,6 +531,10 @@ class Store {
 
     const cfg = getConfig();
     const predicate = market.predicate;
+    if (!predicate) {
+      // Micro-markets settle via settleMicroMarket, never here.
+      return { ok: false, error: "Market has no predicate (micro-market)", status: market.status };
+    }
     const statKey = predicate.statRefs[0];
     const statKey2 = predicate.statRefs.length > 1 ? predicate.statRefs[1] : undefined;
     const finalStats = this.statSource(fixture);
@@ -647,6 +657,110 @@ class Store {
     return { tx, payout: p.payout ?? 0 };
   }
 
+  // ── live event reducer (drives dynamic micro-markets) ───────────────────
+  //
+  // Runs synchronously on Node's single event loop. Because buy()/sell() have no
+  // await between their isTradable() check and the q-mutation, and this reducer
+  // flips a market to `locked` BEFORE settling it and BEFORE opening any new one
+  // — all in one JS turn — a trade can never interleave after the outcome is
+  // known. Fed by replay (normalizeReplayEvent) or live SSE (normalizeLiveFrame).
+  ingestEvent(ev: MatchEvent) {
+    // PHASE 0 — dedupe / Seq monotonicity.
+    const last = this.lastProcessedSeq.get(ev.fixtureId) ?? 0;
+    if (ev.seq <= last) return;
+
+    // PHASE 1 — apply match aggregates + fixed-slate status sweep (skip micros).
+    this.applyAggregates(ev);
+
+    // PHASE 2 — LOCK every open micro-market whose resolver just arrived.
+    const lockedNow: Market[] = [];
+    for (const m of this.marketsForFixture(ev.fixtureId)) {
+      if (m.kind !== "micro" || m.status !== "live" || !m.micro) continue;
+      const rule = triggerByName(m.micro.rule);
+      if (rule && rule.shouldLock(ev, m)) {
+        m.status = "locked";
+        m.micro.lockSeq = ev.seq;
+        lockedNow.push(m);
+      }
+    }
+
+    // PHASE 3 — SETTLE the markets locked this turn (event-resolved).
+    for (const m of lockedNow) {
+      const rule = m.micro ? triggerByName(m.micro.rule) : undefined;
+      const outcome = rule ? rule.resolve(ev, m) : "no";
+      if (outcome) this.settleMicroMarket(m, outcome);
+    }
+
+    // PHASE 4 — OPEN new micro-markets (never leaves a just-resolved one open).
+    for (const rule of TRIGGERS) {
+      if (!rule.shouldOpen(ev)) continue;
+      const active = this.marketsForFixture(ev.fixtureId).some(
+        (m) => m.kind === "micro" && m.micro?.rule === rule.name && m.status !== "settled",
+      );
+      if (active) continue;
+      const f = this.fixtures.get(ev.fixtureId);
+      if (!f) continue;
+      const micro = createMicroMarket(f, rule, ev, nowSec());
+      this.markets.set(micro.marketId, micro);
+    }
+
+    // PHASE 5 — advance watermark, one bump.
+    this.lastProcessedSeq.set(ev.fixtureId, ev.seq);
+    this.bump();
+  }
+
+  private applyAggregates(ev: MatchEvent) {
+    const f = this.fixtures.get(ev.fixtureId);
+    if (!f) return;
+    const s = ev.stats;
+    f.score = { home: s[1] ?? f.score.home, away: s[2] ?? f.score.away };
+    f.yellowCards = { home: s[3] ?? f.yellowCards.home, away: s[4] ?? f.yellowCards.away };
+    f.redCards = { home: s[5] ?? f.redCards.home, away: s[6] ?? f.redCards.away };
+    f.corners = { home: s[7] ?? f.corners.home, away: s[8] ?? f.corners.away };
+    f.minute = Math.round(ev.clockSec / 60);
+    f.lastSeq = ev.seq;
+    const gs = ev.gameState ?? (ev.statusId === 5 ? 5 : ev.statusId >= 1 ? 2 : 1);
+    f.gameState = gs;
+    f.gameStateLabel = gameStateLabel(gs);
+    const final = isFinalGameState(gs);
+    const live = gs >= 2 && !final;
+    f.status = final ? "final" : live ? "live" : "open";
+    for (const m of this.marketsForFixture(ev.fixtureId)) {
+      if (m.kind === "micro" || m.status === "settled") continue; // micros own their lifecycle
+      m.status = final ? "settlement_ready" : live ? "live" : "open";
+    }
+  }
+
+  /** Settle a micro-market from the event outcome (no proof gate, no receipt). */
+  private settleMicroMarket(market: Market, outcome: "yes" | "no") {
+    if (market.status === "settled") return;
+    for (const p of this.positionsForMarket(market.marketId)) {
+      if (p.outcome === outcome) {
+        p.claimStatus = "won";
+        p.payout = Math.round(p.shares * USDC_UNIT);
+      } else {
+        p.claimStatus = "lost";
+        p.payout = 0;
+      }
+    }
+    market.status = "settled";
+    market.winningOutcome = outcome;
+    if (market.micro) market.micro.resolvedOutcome = outcome;
+  }
+
+  /** Backstop: lock+settle-NO any open micro whose window elapsed with no
+   *  resolving event (quiet/paused feed). Only ever locks; never re-opens. */
+  private sweepMicroDeadlines(fixtureId: string, currentClockSec: number) {
+    for (const m of this.marketsForFixture(fixtureId)) {
+      if (m.kind !== "micro" || m.status !== "live" || !m.micro) continue;
+      if (currentClockSec >= m.micro.deadlineClockSec) {
+        m.status = "locked";
+        m.micro.lockSeq = -1;
+        this.settleMicroMarket(m, "no");
+      }
+    }
+  }
+
   // ── replay engine (historical / admin) ─────────────────────────────────
   replayState(): ReplayState {
     const timeline = this.replay.activeFixtureId
@@ -685,7 +799,7 @@ class Store {
     f.status = final ? "final" : live ? "live" : "open";
 
     for (const m of this.marketsForFixture(fixtureId)) {
-      if (m.status === "settled") continue;
+      if (m.kind === "micro" || m.status === "settled") continue;
       if (final) m.status = "settlement_ready";
       else if (live) m.status = "live";
       else m.status = "open";
@@ -727,10 +841,13 @@ class Store {
     const tl = this.timeline();
     if (this.replay.cursor < tl.length) {
       const ev = tl[this.replay.cursor];
-      this.applyEvent(this.replay.activeFixtureId!, ev);
+      this.ingestEvent(normalizeReplayEvent(this.replay.activeFixtureId!, ev));
       this.replay.clock = Math.max(this.replay.clock, ev.minute);
       this.replay.cursor++;
-      if (this.replay.cursor >= tl.length) this.replay.finished = true;
+      if (this.replay.cursor >= tl.length) {
+        this.replay.finished = true;
+        this.sweepMicroDeadlines(this.replay.activeFixtureId!, Number.MAX_SAFE_INTEGER);
+      }
     }
     this.bump();
   }
@@ -753,7 +870,12 @@ class Store {
     f.redCards = { home: 0, away: 0 };
     f.lastSeq = 0;
     f.status = "open";
+    this.lastProcessedSeq.delete(fixtureId); // so a replay re-run re-mints micros
     for (const m of this.marketsForFixture(fixtureId)) {
+      if (m.kind === "micro") {
+        this.markets.delete(m.marketId); // ephemeral — remove on rewind
+        continue;
+      }
       m.status = "open";
       m.winningOutcome = undefined;
       if (m.settlementReceiptId) {
@@ -795,6 +917,7 @@ class Store {
       this.receipts.clear();
       this.accounts.clear();
       this.settleErrors.clear();
+      this.lastProcessedSeq.clear();
       this.liveLoading = true;
       this.liveError = null;
       void this.loadLive();
@@ -820,17 +943,21 @@ class Store {
       return;
     }
     const tl = this.timeline();
+    const fixtureId = this.replay.activeFixtureId;
     this.replay.clock += this.replay.speed;
     let applied = false;
     while (this.replay.cursor < tl.length && tl[this.replay.cursor].minute <= this.replay.clock) {
-      this.applyEvent(this.replay.activeFixtureId, tl[this.replay.cursor]);
+      this.ingestEvent(normalizeReplayEvent(fixtureId, tl[this.replay.cursor]));
       this.replay.cursor++;
       applied = true;
     }
+    // Backstop any open micro whose match-clock window has elapsed.
+    this.sweepMicroDeadlines(fixtureId, this.replay.clock * 60);
     if (this.replay.cursor >= tl.length) {
       this.replay.finished = true;
       this.replay.playing = false;
       this.stopTimer();
+      this.sweepMicroDeadlines(fixtureId, Number.MAX_SAFE_INTEGER);
       applied = true;
     }
     if (applied) this.bump();

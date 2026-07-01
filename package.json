@@ -10,6 +10,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test:predicate": "tsx scripts/test-predicate.ts",
+    "test:micro": "tsx scripts/test-micro.ts",
     "seed:replay": "tsx scripts/print-replay.ts"
   },
   "dependencies": {

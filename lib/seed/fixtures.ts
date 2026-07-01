@@ -18,6 +18,12 @@ export interface ReplayEvent {
   corners: { home: number; away: number };
   yellowCards: { home: number; away: number };
   redCards: { home: number; away: number };
+  // Optional live-event fields (for micro-market triggers). When present,
+  // `clockSec` gives sub-minute ordering so an opener lands a tick before its
+  // resolver. `action`/`participant` mirror the TxLINE feed vocabulary.
+  action?: string;
+  participant?: 0 | 1 | 2;
+  clockSec?: number;
 }
 
 export interface SeedFixture {
@@ -47,6 +53,9 @@ function ev(
   rh: number,
   ra: number,
   label: string,
+  action?: string,
+  participant?: 0 | 1 | 2,
+  clockSec?: number,
 ): ReplayEvent {
   return {
     seq,
@@ -57,6 +66,9 @@ function ev(
     corners: { home: ch, away: ca },
     yellowCards: { home: yh, away: ya },
     redCards: { home: rh, away: ra },
+    action,
+    participant,
+    clockSec: clockSec ?? minute * 60,
   };
 }
 
@@ -76,17 +88,23 @@ export const SEED_FIXTURES: SeedFixture[] = [
     kickoffOffsetMin: 5,
     timeline: [
       ev(1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, "Teams out at MetLife Stadium — kickoff imminent"),
-      ev(2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, "Kick-off — 1st half underway"),
-      ev(3, 12, 2, 1, 0, 2, 1, 0, 0, 0, 0, "GOAL! Brazil 1-0 — Vinícius finishes a counter (12')"),
-      ev(4, 23, 2, 1, 1, 2, 3, 0, 1, 0, 0, "GOAL! Argentina 1-1 — Álvarez levels it (23')"),
-      ev(5, 41, 2, 2, 1, 4, 3, 1, 1, 0, 0, "GOAL! Brazil 2-1 — Rodrygo strikes before the break (41')"),
-      ev(6, 45, 3, 2, 1, 4, 3, 1, 1, 0, 0, "Half time — Brazil 2-1 Argentina"),
-      ev(7, 46, 4, 2, 1, 4, 3, 1, 1, 0, 0, "2nd half underway"),
-      ev(8, 67, 4, 2, 2, 5, 4, 2, 1, 0, 0, "GOAL! Argentina 2-2 — Messi from the spot (67')"),
-      ev(9, 74, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Yellow card — Argentina (74')"),
-      ev(10, 78, 4, 3, 2, 6, 5, 2, 2, 0, 0, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')"),
-      ev(11, 90, 4, 3, 2, 6, 5, 2, 2, 0, 0, "Into added time — Brazil clinging on"),
-      ev(12, 94, 5, 3, 2, 6, 5, 2, 2, 0, 0, "FULL TIME — Brazil 3-2 Argentina"),
+      ev(2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, "Kick-off — 1st half underway", "kickoff", 0),
+      ev(3, 12, 2, 1, 0, 2, 1, 0, 0, 0, 0, "GOAL! Brazil 1-0 — Vinícius finishes a counter (12')", "goal", 1),
+      ev(4, 23, 2, 1, 1, 2, 3, 0, 1, 0, 0, "GOAL! Argentina 1-1 — Álvarez levels it (23')", "goal", 2),
+      // Corner micro opens here; no goal follows for ~11' so it settles NO.
+      ev(5, 30, 2, 1, 1, 3, 3, 0, 1, 0, 0, "Corner — Brazil swing one in (30')", "corner", 1),
+      ev(6, 41, 2, 2, 1, 4, 3, 1, 1, 0, 0, "GOAL! Brazil 2-1 — Rodrygo strikes before the break (41')", "goal", 1),
+      ev(7, 45, 3, 2, 1, 4, 3, 1, 1, 0, 0, "Half time — Brazil 2-1 Argentina", "halftime_finalised", 0),
+      ev(8, 46, 4, 2, 1, 4, 3, 1, 1, 0, 0, "2nd half underway", "kickoff", 0),
+      // Penalty micro opens at 66' (score 2-1) — locks + resolves YES on the 67' goal.
+      ev(9, 66, 4, 2, 1, 5, 4, 2, 1, 0, 0, "PENALTY to Argentina! Messi steps up… (66')", "penalty", 2, 3960),
+      ev(10, 67, 4, 2, 2, 5, 4, 2, 1, 0, 0, "GOAL! Argentina 2-2 — Messi buries the penalty (67')", "goal", 2, 4020),
+      ev(11, 74, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Yellow card — Argentina (74')", "yellow_card", 2),
+      // Danger→shot micro opens at 77:40 — resolves YES on the 78' goal (20s later).
+      ev(12, 77, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Brazil pouring forward — dangerous attack! (77')", "high_danger_possession", 1, 4660),
+      ev(13, 78, 4, 3, 2, 6, 5, 2, 2, 0, 0, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')", "goal", 1, 4680),
+      ev(14, 90, 4, 3, 2, 6, 5, 2, 2, 0, 0, "Into added time — Brazil clinging on"),
+      ev(15, 94, 5, 3, 2, 6, 5, 2, 2, 0, 0, "FULL TIME — Brazil 3-2 Argentina", "game_finalised", 0),
     ],
   },
 

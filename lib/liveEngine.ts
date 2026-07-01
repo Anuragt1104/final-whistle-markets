@@ -1,0 +1,169 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// Live micro-market engine — pure trigger logic + event adapters.
+//
+// A single normalized MatchEvent feeds store.ingestEvent(); this module only
+// decides WHEN a micro-market opens, locks, and how it resolves. No store import
+// (kept side-effect free so it's trivially testable). See store.ingestEvent for
+// the synchronous lock-before-settle-before-open reducer that makes trading
+// after the outcome structurally impossible.
+// ─────────────────────────────────────────────────────────────────────────────
+
+import type { Market, MatchEvent } from "./types";
+import type { ReplayEvent } from "./seed/fixtures";
+
+// ── adapters ────────────────────────────────────────────────────────────────
+
+/** Convert a seed ReplayEvent (cumulative fields) into a normalized MatchEvent. */
+export function normalizeReplayEvent(fixtureId: string, re: ReplayEvent): MatchEvent {
+  return {
+    fixtureId,
+    seq: re.seq,
+    tsMs: 0,
+    clockSec: re.clockSec ?? re.minute * 60,
+    clockRunning: re.gameState === 2 || re.gameState === 4,
+    action: re.action ?? "update",
+    participant: re.participant ?? 0,
+    statusId: re.gameState, // 1..5 lines up with the in-play/<5 gate
+    gameState: re.gameState,
+    stats: {
+      1: re.score.home,
+      2: re.score.away,
+      3: re.yellowCards.home,
+      4: re.yellowCards.away,
+      5: re.redCards.home,
+      6: re.redCards.away,
+      7: re.corners.home,
+      8: re.corners.away,
+    },
+  };
+}
+
+/** Convert a live TxLINE SSE Scores frame into a normalized MatchEvent.
+ *  NOTE: assumes participant1 == home (true for the seed; live must confirm
+ *  Participant1IsHome per fixture — see RISKS.md). */
+export function normalizeLiveFrame(fixtureId: string, raw: any): MatchEvent {
+  const stats: Record<number, number> = {};
+  if (raw?.Stats && typeof raw.Stats === "object") {
+    for (const [k, v] of Object.entries(raw.Stats)) {
+      const nk = Number(k);
+      if (Number.isFinite(nk)) stats[nk] = Number(v) || 0;
+    }
+  }
+  const statusId = Number(raw?.StatusId) || 0;
+  return {
+    fixtureId,
+    seq: Number(raw?.Seq) || 0,
+    tsMs: Number(raw?.Ts) || 0,
+    clockSec: Number(raw?.Clock?.Seconds) || 0,
+    clockRunning: !!raw?.Clock?.Running,
+    action: String(raw?.Action ?? "update"),
+    participant: ((raw?.Participant === 1 || raw?.Participant === 2 ? raw.Participant : 0) as 0 | 1 | 2),
+    statusId,
+    gameState: statusId === 5 ? 5 : statusId >= 1 ? 2 : 1,
+    stats,
+  };
+}
+
+// ── trigger rules ─────────────────────────────────────────────────────────
+
+export interface TriggerRule {
+  name: string;
+  question: string;
+  windowSec: number;
+  /** starting Yes price in [0,1]. */
+  prior: number;
+  shouldOpen(ev: MatchEvent): boolean;
+  shouldLock(ev: MatchEvent, m: Market): boolean;
+  resolve(ev: MatchEvent, m: Market): "yes" | "no" | null;
+}
+
+const goalsKey = (participant: number) => (participant === 2 ? 2 : 1);
+
+function goalScoredForSide(ev: MatchEvent, m: Market): boolean {
+  const p = m.micro?.participant ?? 1;
+  const k = goalsKey(p);
+  return (ev.stats[k] ?? 0) > (m.micro?.baselineStats[k] ?? 0);
+}
+
+function isPeriodEnd(ev: MatchEvent): boolean {
+  return ev.action === "halftime_finalised" || ev.action === "game_finalised" || ev.statusId === 5;
+}
+
+function timedOut(ev: MatchEvent, m: Market, windowSec: number): boolean {
+  return m.micro !== undefined && ev.clockSec - m.micro.openedClockSec >= windowSec;
+}
+
+/** True while the event is still inside the market's window (a late goal that
+ *  arrives after the window must NOT resolve YES). */
+function withinWindow(ev: MatchEvent, m: Market, windowSec: number): boolean {
+  return m.micro !== undefined && ev.clockSec - m.micro.openedClockSec <= windowSec;
+}
+
+// Actions that mean a penalty spot-kick has actually been taken (resolves it).
+const PENALTY_RESOLVERS = new Set(["goal", "shot", "free_kick", "goal_kick", "corner", "throw_in", "kickoff"]);
+
+export const TRIGGERS: TriggerRule[] = [
+  {
+    name: "penalty_scored",
+    question: "Will this penalty be scored?",
+    windowSec: 150,
+    prior: 0.75,
+    shouldOpen: (ev) => ev.action === "penalty" && ev.statusId < 5,
+    shouldLock: (ev, m) =>
+      ev.seq > (m.micro?.openedSeq ?? 0) &&
+      (PENALTY_RESOLVERS.has(ev.action) || goalScoredForSide(ev, m) || isPeriodEnd(ev) || timedOut(ev, m, 150)),
+    resolve: (ev, m) => (goalScoredForSide(ev, m) && withinWindow(ev, m, 150) ? "yes" : "no"),
+  },
+  {
+    name: "corner_to_goal",
+    question: "Goal within 45s of this corner?",
+    windowSec: 45,
+    prior: 0.12,
+    shouldOpen: (ev) => ev.action === "corner" && ev.statusId < 5,
+    shouldLock: (ev, m) =>
+      (goalScoredForSide(ev, m) && withinWindow(ev, m, 45)) || timedOut(ev, m, 45) || isPeriodEnd(ev),
+    resolve: (ev, m) => (goalScoredForSide(ev, m) && withinWindow(ev, m, 45) ? "yes" : "no"),
+  },
+  {
+    name: "danger_to_shot",
+    question: "Shot from this dangerous attack?",
+    windowSec: 30,
+    prior: 0.4,
+    shouldOpen: (ev) => ev.action === "high_danger_possession" && ev.statusId < 5,
+    shouldLock: (ev, m) => {
+      const p = m.micro?.participant ?? 1;
+      if (ev.action === "shot" && ev.participant === p) return true; // early YES
+      if (goalScoredForSide(ev, m)) return true; // early YES
+      if (ev.action === "safe_possession") return true; // early NO
+      if (ev.action === "possession" && ev.participant !== 0 && ev.participant !== p) return true; // flip → NO
+      return timedOut(ev, m, 30) || isPeriodEnd(ev);
+    },
+    resolve: (ev, m) => {
+      const p = m.micro?.participant ?? 1;
+      if (!withinWindow(ev, m, 30)) return "no";
+      if (goalScoredForSide(ev, m)) return "yes";
+      if (ev.action === "shot" && ev.participant === p) return "yes";
+      return "no";
+    },
+  },
+  {
+    name: "var_overturn",
+    question: "Will this VAR check change the decision?",
+    windowSec: 180,
+    prior: 0.3,
+    shouldOpen: (ev) => ev.action === "var" && ev.statusId < 5,
+    shouldLock: (ev, m) =>
+      ev.action === "var_end" || ev.action === "game_finalised" || timedOut(ev, m, 180),
+    resolve: (ev, m) => {
+      const base = m.micro?.baselineStats ?? {};
+      for (const k of [1, 2, 3, 4, 5, 6]) {
+        if ((ev.stats[k] ?? base[k] ?? 0) !== (base[k] ?? 0)) return "yes";
+      }
+      return "no";
+    },
+  },
+];
+
+export function triggerByName(name: string): TriggerRule | undefined {
+  return TRIGGERS.find((t) => t.name === name);
+}

@@ -16,7 +16,7 @@ export type FixtureCategory = "upcoming" | "live" | "finished";
 export interface MarketSummaryDTO {
   marketId: string;
   title: string;
-  template: MarketTemplate;
+  template?: MarketTemplate;
   status: MarketStatus;
   outcomes: Outcome[];
   prices: Record<string, number>; // outcome id -> price in [0,1]
@@ -24,12 +24,17 @@ export interface MarketSummaryDTO {
   change: Record<string, number>; // outcome id -> price delta since history start
   tradable: boolean;
   winningOutcome?: string;
+  // Live micro-market fields (undefined for the fixed slate).
+  kind?: "fixed" | "micro";
+  microQuestion?: string;
+  deadlineClockSec?: number;
+  microParticipant?: 0 | 1 | 2;
 }
 
 export interface MarketDTO extends MarketSummaryDTO {
   fixtureId: string;
   ruleText: string;
-  predicate: Predicate;
+  predicate?: Predicate;
   b: number;
   escrowAddress: string;
   lockTime: number;

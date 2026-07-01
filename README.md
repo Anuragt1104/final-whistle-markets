@@ -19,6 +19,8 @@ A prediction **exchange** for the FIFA World Cup:
 
 Five market templates per fixture: **match result, over 2.5 goals, both teams to score, team 2+ goals, over 10.5 corners.**
 
+**⚡ Live micro-markets** — markets also open *dynamically from the match action* and lock the instant the play resolves: a `penalty` event spawns *"Will this penalty be scored?"*, a `corner` spawns *"Goal within 45s?"*, a dangerous attack spawns *"Shot from this attack?"*, a VAR check spawns *"Will the decision change?"*. Trading after the outcome is known is **structurally impossible**: every event runs through a synchronous lock-before-settle reducer on the server, so a post-lock trade is rejected in the same JS turn the resolving event lands ([TECHNICAL.md §9](TECHNICAL.md#9-live-micro-markets-event-driven), proven by `npm run test:micro`).
+
 ### Two settlement paths (both wired, honestly labeled)
 | Mode | What happens | Default |
 |------|--------------|---------|

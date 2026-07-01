@@ -57,6 +57,19 @@ To show predict → live → settle deterministically in one shot, append `?admi
 to a match URL to reveal the replay controls, and play a seeded match end-to-end.
 This is admin-only and never appears in the product itself.
 
+## ⚡ Micro-markets beat (the wow moment — worth 40s of the video)
+Open `/matches/17588227?admin=1` (Brazil vs Argentina seed), **Rewind**, then
+**Play at 2×**. Narrate as it unfolds:
+- 30' — a corner spawns *"Goal within 45s of this corner?"* in the **Live now**
+  strip; no goal follows → it locks and settles **NO** via the deadline sweep.
+- 66' — **PENALTY to Argentina**: *"Will this penalty be scored?"* pops in at
+  75¢/25¢ with a closing countdown. **Buy YES on camera.**
+- 67' — Messi converts: the card flips locked → **settled YES** in the same
+  instant, and (say it out loud) *any trade now returns 409 — the lock and the
+  outcome land in the same server turn, so sniping the result is impossible.*
+- 77' — a dangerous attack spawns *"Shot from this attack?"* → goal 20s later →
+  **YES**. Redeem the penalty winnings from the card.
+
 ## Notes
 - Live data changes as real matches play — record the settlement beat on a
   finished match.

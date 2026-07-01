@@ -7,6 +7,7 @@ import clsx from "clsx";
 import { useApiData } from "@/components/useApiData";
 import { useWallet } from "@/components/WalletProvider";
 import { MarketCard } from "@/components/MarketCard";
+import { MicroMarketCard } from "@/components/MicroMarketCard";
 import { MatchTimeline } from "@/components/MatchTimeline";
 import { ReplayControls } from "@/components/ReplayControls";
 import { Spinner } from "@/components/ui";
@@ -53,6 +54,8 @@ export default function MatchPage() {
 
   const f = data.fixture;
   const started = f.gameState >= 2;
+  const micros = data.markets.filter((m) => m.kind === "micro");
+  const fixedMarkets = data.markets.filter((m) => m.kind !== "micro");
 
   return (
     <div className="space-y-5">
@@ -106,11 +109,35 @@ export default function MatchPage() {
 
       {admin && data.hasReplay && <ReplayControls fixtureId={f.fixtureId} replay={data.replay} />}
 
+      {/* Live now — event-driven micro-markets that open on the action and lock the instant it resolves. */}
+      {micros.length > 0 && (
+        <section className="rounded-2xl border border-red-500/20 bg-red-500/[0.04] p-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span className="chip bg-red-500/20 text-red-300 text-[11px]">
+              <span className="live-dot h-1.5 w-1.5 rounded-full bg-red-400" /> Live now
+            </span>
+            <span className="text-xs text-chalk/50">
+              Markets that open on the play and lock the instant it resolves — no trading once the outcome is known.
+            </span>
+          </div>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {micros.map((m) => (
+              <MicroMarketCard
+                key={m.marketId}
+                market={m}
+                myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
+                nowClockSec={f.minute * 60}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <section>
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-chalk/60">Markets</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-            {data.markets.map((m) => (
+            {fixedMarkets.map((m) => (
               <MarketCard key={m.marketId} market={m} myPositions={myPositions.filter((p) => p.marketId === m.marketId)} />
             ))}
           </div>

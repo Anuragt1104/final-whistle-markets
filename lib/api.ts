@@ -41,6 +41,10 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     change: priceChange(m, prices),
     tradable: store.isTradable(m),
     winningOutcome: m.winningOutcome,
+    kind: m.kind,
+    microQuestion: m.micro?.question,
+    deadlineClockSec: m.micro?.deadlineClockSec,
+    microParticipant: m.micro?.participant,
   };
 }
 
@@ -153,7 +157,7 @@ export function portfolioDTO(store: Store, wallet: string): PortfolioDTO {
 export function keeperItemDTO(store: Store, m: Market): KeeperItemDTO {
   const f = store.getFixture(m.fixtureId);
   const finalStats = f ? store.statSource(f) : undefined;
-  const statKeys = m.predicate.statRefs.map((key) => ({
+  const statKeys = (m.predicate?.statRefs ?? []).map((key) => ({
     key,
     label: statKeyLabel(key),
     value: finalStats ? readStat(finalStats, key) : undefined,
@@ -165,7 +169,7 @@ export function keeperItemDTO(store: Store, m: Market): KeeperItemDTO {
     title: m.title,
     ruleText: m.ruleText,
     status: m.status,
-    predicateCanonical: m.predicate.canonicalString,
+    predicateCanonical: m.predicate?.canonicalString ?? "",
     statKeys,
     matchFinal: f ? f.status === "final" : false,
     error: store.settleError(m.marketId),
