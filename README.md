@@ -6,6 +6,8 @@
 
 Built for the **TxODDS — Prediction Markets and Settlement** track.
 
+**🌐 Live app:** [final-whistle-markets.vercel.app](https://final-whistle-markets.vercel.app) — running on real TxLINE World Cup data (all fixtures, live scores, proof-settled markets).
+
 ---
 
 ## What it is
