@@ -121,10 +121,27 @@ class Store {
     this.source = createTxlineSource(this.bootTime);
     if (this.source.mode === "live") {
       this.liveLoading = true;
-      void this.loadLive();
+      void this.ensureLive();
     } else {
       this.seed();
     }
+  }
+
+  // Lazy, awaitable live bootstrap. On serverless hosts the constructor's async
+  // load can be frozen mid-flight when the first response returns — so routes
+  // AWAIT this instead, guaranteeing the fixture load completes inside a
+  // request. Retries automatically if a previous attempt was killed or failed.
+  private livePromise: Promise<void> | null = null;
+  async ensureLive(): Promise<void> {
+    if (this.source.mode !== "live") return;
+    if (this.fixtures.size > 0) return;
+    if (!this.livePromise) {
+      this.liveLoading = true;
+      this.livePromise = this.loadLive().finally(() => {
+        this.livePromise = null;
+      });
+    }
+    await this.livePromise;
   }
 
   // ── live loading (real TxLINE data) ──────────────────────────────────────

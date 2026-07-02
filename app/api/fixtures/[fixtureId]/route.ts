@@ -11,6 +11,7 @@ export async function GET(
   { params }: { params: { fixtureId: string } },
 ) {
   const store = getStore();
+  await store.ensureLive();
   const fixture = store.getFixture(params.fixtureId);
   if (!fixture) return NextResponse.json({ error: "Fixture not found" }, { status: 404 });
 

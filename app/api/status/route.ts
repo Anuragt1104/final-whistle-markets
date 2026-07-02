@@ -7,5 +7,6 @@ export const runtime = "nodejs";
 
 export async function GET() {
   const store = getStore();
+  await store.ensureLive();
   return NextResponse.json({ source: sourceStatusDTO(store), version: store.version });
 }

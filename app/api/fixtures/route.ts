@@ -7,6 +7,7 @@ export const runtime = "nodejs";
 
 export async function GET() {
   const store = getStore();
+  await store.ensureLive(); // serverless-safe live bootstrap
   return NextResponse.json({
     fixtures: store.listFixtures().map((f) => fixtureDTO(store, f)),
     replay: store.replayState(),
