@@ -2,6 +2,9 @@ import { getStore } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+// On Vercel the SSE response is capped at the function's max duration; the
+// client EventSource reconnects transparently when the stream ends.
+export const maxDuration = 300;
 
 // Server-Sent Events: pushes a small {version, replay} payload whenever the
 // store mutates (position entered, replay tick, settlement…). Clients re-fetch

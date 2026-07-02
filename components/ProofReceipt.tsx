@@ -35,8 +35,8 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="label">Settlement receipt</div>
-              <h1 className="text-xl font-bold">{receipt.matchName}</h1>
-              <p className="text-sm text-chalk/60">{receipt.competition}</p>
+              <h1 className="display text-3xl leading-none">{receipt.matchName}</h1>
+              <p className="mt-1 text-sm text-chalk/60">{receipt.competition}</p>
             </div>
             <div className="text-right">
               <span

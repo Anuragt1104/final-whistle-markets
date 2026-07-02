@@ -10,6 +10,7 @@ import { useWallet } from "@/components/WalletProvider";
 import { MarketCard } from "@/components/MarketCard";
 import { MicroMarketCard } from "@/components/MicroMarketCard";
 import { MatchTimeline } from "@/components/MatchTimeline";
+import { Celebration } from "@/components/Celebration";
 import { ReplayControls } from "@/components/ReplayControls";
 import { Spinner } from "@/components/ui";
 import { countdown, formatUsdc, CATEGORY_TONE } from "@/lib/format";
@@ -61,6 +62,12 @@ export default function MatchPage() {
 
   return (
     <div className="space-y-5">
+      <Celebration
+        homeTeam={f.homeTeam}
+        awayTeam={f.awayTeam}
+        score={f.score}
+        openMomentTitles={micros.filter((m) => m.tradable).map((m) => m.title)}
+      />
       <div className="flex items-center justify-between">
         <Link href="/" className="text-sm text-muted hover:text-chalk">← All matches</Link>
         {wallet && posData && (
