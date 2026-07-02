@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { STATUS_LABELS, STATUS_TONE } from "@/lib/format";
 
@@ -88,5 +89,49 @@ export function ChangeChip({ delta }: { delta: number }) {
     <span className={clsx("tabular-nums text-xs font-medium", up ? "text-grass-400" : "text-red-400")}>
       {up ? "▲" : "▼"} {Math.abs(delta * 100).toFixed(1)}
     </span>
+  );
+}
+
+/** Price in ¢ that flashes green/red when it moves — the exchange heartbeat. */
+export function TickerPrice({ price, className }: { price: number; className?: string }) {
+  const cents = Math.round(price * 100);
+  const prev = useRef(cents);
+  const [flash, setFlash] = useState<"up" | "down" | null>(null);
+  useEffect(() => {
+    if (cents > prev.current) setFlash("up");
+    else if (cents < prev.current) setFlash("down");
+    prev.current = cents;
+    const t = setTimeout(() => setFlash(null), 950);
+    return () => clearTimeout(t);
+  }, [cents]);
+  return (
+    <span
+      key={`${cents}-${flash}`}
+      className={clsx(
+        "rounded-md px-1 tabular-nums",
+        flash === "up" && "animate-price-up",
+        flash === "down" && "animate-price-down",
+        className,
+      )}
+    >
+      {cents}¢
+    </span>
+  );
+}
+
+/** Match-clock countdown bar (drains toward the lock). Purely cosmetic — the
+ *  authoritative lock is the server status. */
+export function CountdownBar({ remaining, total }: { remaining: number; total: number }) {
+  const pct = Math.max(0, Math.min(100, (remaining / Math.max(1, total)) * 100));
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+      <div
+        className={clsx(
+          "h-full rounded-full transition-[width] duration-1000 ease-linear",
+          pct > 40 ? "bg-board-500" : "bg-hot-400",
+        )}
+        style={{ width: `${pct}%` }}
+      />
+    </div>
   );
 }

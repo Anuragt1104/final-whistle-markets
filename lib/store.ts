@@ -103,6 +103,9 @@ class Store {
   // estimate for the deadline sweep between events.
   private p1IsHome = new Map<string, boolean>();
   private liveClock = new Map<string, { clockSec: number; wallMs: number; running: boolean }>();
+  // Short per-fixture history (most-recent first) so openers can read the play
+  // (e.g. "was this free kick preceded by dangerous possession?").
+  private recentEvents = new Map<string, MatchEvent[]>();
 
   replay = {
     activeFixtureId: null as string | null,
@@ -320,6 +323,7 @@ class Store {
     this.accounts.clear();
     this.settleErrors.clear();
     this.lastProcessedSeq.clear(); // else post-reset replay events get deduped
+    this.recentEvents.clear();
 
     SEED_FIXTURES.forEach((sf, idx) => {
       const finished = idx < FINISHED_COUNT;
@@ -751,8 +755,9 @@ class Store {
     }
 
     // PHASE 4 — OPEN new micro-markets (never leaves a just-resolved one open).
+    const ctx = { recent: this.recentEvents.get(ev.fixtureId) ?? [] };
     for (const rule of TRIGGERS) {
-      if (!rule.shouldOpen(ev)) continue;
+      if (!rule.shouldOpen(ev, ctx)) continue;
       const active = this.marketsForFixture(ev.fixtureId).some(
         (m) => m.kind === "micro" && m.micro?.rule === rule.name && m.status !== "settled",
       );
@@ -763,7 +768,11 @@ class Store {
       this.markets.set(micro.marketId, micro);
     }
 
-    // PHASE 5 — advance watermark, one bump.
+    // PHASE 5 — record history, advance watermark, one bump.
+    const ring = this.recentEvents.get(ev.fixtureId) ?? [];
+    ring.unshift(ev);
+    if (ring.length > 14) ring.pop();
+    this.recentEvents.set(ev.fixtureId, ring);
     this.lastProcessedSeq.set(ev.fixtureId, ev.seq);
     this.bump();
   }
@@ -930,6 +939,7 @@ class Store {
     f.lastSeq = 0;
     f.status = "open";
     this.lastProcessedSeq.delete(fixtureId); // so a replay re-run re-mints micros
+    this.recentEvents.delete(fixtureId);
     for (const m of this.marketsForFixture(fixtureId)) {
       if (m.kind === "micro") {
         this.markets.delete(m.marketId); // ephemeral — remove on rewind
@@ -980,6 +990,7 @@ class Store {
       this.accounts.clear();
       this.settleErrors.clear();
       this.lastProcessedSeq.clear();
+      this.recentEvents.clear();
       this.liveLoading = true;
       this.liveError = null;
       void this.loadLive();

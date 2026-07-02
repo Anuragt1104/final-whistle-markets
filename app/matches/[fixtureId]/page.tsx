@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { AnimatePresence, motion } from "framer-motion";
 import clsx from "clsx";
 import { useApiData } from "@/components/useApiData";
 import { useWallet } from "@/components/WalletProvider";
@@ -43,59 +44,62 @@ export default function MatchPage() {
 
   if (error) {
     return (
-      <div className="card border-red-500/20 bg-red-500/5 p-6 text-sm text-red-300">
-        {error} — <Link href="/" className="underline">back to markets</Link>
+      <div className="card border-hot-400/20 bg-hot-400/5 p-6 text-sm text-hot-300">
+        {error} — <Link href="/" className="underline">back to matches</Link>
       </div>
     );
   }
   if (!data) {
-    return <div className="flex items-center gap-2 text-chalk/50"><Spinner /> Loading match…</div>;
+    return <div className="flex items-center gap-2 text-muted"><Spinner /> Loading match…</div>;
   }
 
   const f = data.fixture;
   const started = f.gameState >= 2;
   const micros = data.markets.filter((m) => m.kind === "micro");
   const fixedMarkets = data.markets.filter((m) => m.kind !== "micro");
+  const openMoments = micros.filter((m) => m.tradable).length;
 
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
-        <Link href="/" className="text-sm text-chalk/50 hover:text-chalk">← All fixtures</Link>
+        <Link href="/" className="text-sm text-muted hover:text-chalk">← All matches</Link>
         {wallet && posData && (
-          <span className="chip border border-white/10 bg-white/5 text-chalk/70">
+          <span className="chip border border-white/10 bg-white/5 text-muted">
             Balance <span className="font-semibold text-chalk">{formatUsdc(posData.balance)} mUSDC</span>
           </span>
         )}
       </div>
 
-      {/* header */}
+      {/* broadcast score header */}
       <section className="card overflow-hidden">
-        <div className="bg-gradient-to-br from-pitch-600/40 to-transparent p-5">
+        <div className="bg-gradient-to-br from-night-700/50 to-transparent p-5">
           <div className="flex items-center justify-between">
             <span className="label">{f.competition}</span>
             <span className={clsx("chip", CATEGORY_TONE[f.category])}>
-              {f.category === "live" && <span className="live-dot h-1.5 w-1.5 rounded-full bg-red-400" />}
+              {f.category === "live" && <span className="live-dot h-1.5 w-1.5 rounded-full bg-hot-400" />}
               {f.category === "live" ? `LIVE ${f.minute}'` : f.category === "finished" ? "FULL TIME" : "UPCOMING"}
             </span>
           </div>
-          <div className="mt-3 grid grid-cols-3 items-center gap-2">
-            <div className="text-right text-xl font-bold">{f.homeTeam}</div>
+          <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
+            <div className="display text-right text-2xl leading-tight sm:text-4xl">{f.homeTeam}</div>
             <div className="text-center">
               {started ? (
-                <div className="text-4xl font-black tabular-nums">
-                  {f.score.home}<span className="px-2 text-chalk/30">:</span>{f.score.away}
+                <div className="display flex items-baseline gap-2 text-5xl leading-none sm:text-7xl">
+                  <ScoreDigit value={f.score.home} />
+                  <span className="text-muted/40">–</span>
+                  <ScoreDigit value={f.score.away} />
                 </div>
               ) : (
                 <div>
-                  <div className="text-2xl font-bold text-grass-300">{countdown(f.kickoffTime)}</div>
-                  <div className="text-[10px] uppercase tracking-wide text-chalk/40">to kickoff</div>
+                  <div className="display text-3xl text-board-400 sm:text-5xl">{countdown(f.kickoffTime)}</div>
+                  <div className="label mt-1">to kickoff</div>
                 </div>
               )}
-              <div className="mt-1 text-xs text-chalk/50">
+              <div className="mt-1.5 text-xs text-muted">
                 {f.category === "live" ? `${f.minute}' · ${f.gameStateLabel}` : f.gameStateLabel}
               </div>
             </div>
-            <div className="text-left text-xl font-bold">{f.awayTeam}</div>
+            <div className="display text-left text-2xl leading-tight sm:text-4xl">{f.awayTeam}</div>
           </div>
           {started && (
             <div className="mt-4 grid grid-cols-3 gap-2 text-center text-xs">
@@ -109,33 +113,38 @@ export default function MatchPage() {
 
       {admin && data.hasReplay && <ReplayControls fixtureId={f.fixtureId} replay={data.replay} />}
 
-      {/* Live now — event-driven micro-markets that open on the action and lock the instant it resolves. */}
+      {/* MOMENTS — the signature strip. Cards slam in on the play, lock on the resolution. */}
       {micros.length > 0 && (
-        <section className="rounded-2xl border border-red-500/20 bg-red-500/[0.04] p-3">
+        <section className="rounded-2xl border border-board-500/25 bg-board-500/[0.04] p-3">
           <div className="mb-2 flex flex-wrap items-center gap-2">
-            <span className="chip bg-red-500/20 text-red-300 text-[11px]">
-              <span className="live-dot h-1.5 w-1.5 rounded-full bg-red-400" /> Live now
-            </span>
-            <span className="text-xs text-chalk/50">
-              Markets that open on the play and lock the instant it resolves — no trading once the outcome is known.
+            <span className="display text-lg leading-none text-board-400">MOMENTS</span>
+            {openMoments > 0 && (
+              <span className="chip border border-board-500/30 bg-board-500/10 text-board-400 animate-board-flash">
+                {openMoments} open — call it before it locks
+              </span>
+            )}
+            <span className="text-xs text-muted">
+              Opens on the play · locks the instant it resolves · no late calls, ever.
             </span>
           </div>
           <div className="flex gap-3 overflow-x-auto pb-1">
-            {micros.map((m) => (
-              <MicroMarketCard
-                key={m.marketId}
-                market={m}
-                myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
-                nowClockSec={f.minute * 60}
-              />
-            ))}
+            <AnimatePresence mode="popLayout">
+              {micros.map((m) => (
+                <MicroMarketCard
+                  key={m.marketId}
+                  market={m}
+                  myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
+                  nowClockSec={f.minute * 60}
+                />
+              ))}
+            </AnimatePresence>
           </div>
         </section>
       )}
 
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <section>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-chalk/60">Markets</h2>
+          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Match markets</h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             {fixedMarkets.map((m) => (
               <MarketCard key={m.marketId} market={m} myPositions={myPositions.filter((p) => p.marketId === m.marketId)} />
@@ -146,15 +155,30 @@ export default function MatchPage() {
           {started ? (
             <MatchTimeline events={data.timeline} />
           ) : (
-            <div className="card p-4 text-sm text-chalk/50">
-              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-chalk/60">Kickoff</h3>
-              Markets are open now. Trading stays open through the match and closes at full time, when
-              every market settles from the TxLINE proof.
+            <div className="card p-4 text-sm text-muted">
+              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">Kickoff</h3>
+              Markets are open now. When the whistle goes, Moments start popping on the action —
+              and everything settles from the TxLINE proof at full time.
             </div>
           )}
         </aside>
       </div>
     </div>
+  );
+}
+
+/** A score digit that pops amber on change — the goal moment. */
+function ScoreDigit({ value }: { value: number }) {
+  return (
+    <motion.span
+      key={value}
+      initial={{ scale: 1.6, color: "#FFB800" }}
+      animate={{ scale: 1, color: "#F2F5F9" }}
+      transition={{ type: "spring", stiffness: 260, damping: 16 }}
+      className="tabular-nums"
+    >
+      {value}
+    </motion.span>
   );
 }
 

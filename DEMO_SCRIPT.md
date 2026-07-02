@@ -57,18 +57,22 @@ To show predict → live → settle deterministically in one shot, append `?admi
 to a match URL to reveal the replay controls, and play a seeded match end-to-end.
 This is admin-only and never appears in the product itself.
 
-## ⚡ Micro-markets beat (the wow moment — worth 40s of the video)
+## ⚡ Moments beat (the wow moment — worth 60s of the video)
 Open `/matches/17588227?admin=1` (Brazil vs Argentina seed), **Rewind**, then
-**Play at 2×**. Narrate as it unfolds:
-- 30' — a corner spawns *"Goal within 45s of this corner?"* in the **Live now**
-  strip; no goal follows → it locks and settles **NO** via the deadline sweep.
-- 66' — **PENALTY to Argentina**: *"Will this penalty be scored?"* pops in at
-  75¢/25¢ with a closing countdown. **Buy YES on camera.**
-- 67' — Messi converts: the card flips locked → **settled YES** in the same
-  instant, and (say it out loud) *any trade now returns 409 — the lock and the
+**Play at 2×**. Narrate as the MOMENTS strip fills:
+- 30' — **CORNER — BRAZIL** slams in (*"Goal inside 45 seconds?"*); nothing
+  comes of it → the card stamps **CLEARED ✗** via the deadline sweep.
+- 55' — Brazil build pressure, then a free kick: **FREE KICK — BRAZIL**
+  (*"Goal inside 60 seconds?"*) — point out this only fires for DANGEROUS free
+  kicks (the engine reads the possession context; routine midfield free kicks
+  and throw-ins never interrupt you).
+- 66' — **PENALTY — ARGENTINA** (*"Does it hit the net?"*) pops at 75¢ with a
+  draining clock. **One-tap "Scores" on camera** — the price jumps as you buy.
+- 67' — Messi converts: the card locks and stamps **SCORES ✓** in the same
+  instant, and (say it out loud) *any tap now is rejected — the lock and the
   outcome land in the same server turn, so sniping the result is impossible.*
-- 77' — a dangerous attack spawns *"Shot from this attack?"* → goal 20s later →
-  **YES**. Redeem the penalty winnings from the card.
+- 77' — **BRAZIL ARE IN** (*"Shot away inside 30 seconds?"*) → goal 20s later →
+  stamps **SHOT/GOAL ✓**. Collect the penalty winnings from the card.
 
 ## Notes
 - Live data changes as real matches play — record the settlement beat on a

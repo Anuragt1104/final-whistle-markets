@@ -188,15 +188,15 @@ export function createMicroMarket(
   const marketId = `micro-${fixture.fixtureId}-${rule.name}-${ev.seq}`;
   const b = 50;
   const outcomes = [
-    { id: "yes", label: "Yes" },
-    { id: "no", label: "No" },
+    { id: "yes", label: rule.outcomes.yes },
+    { id: "no", label: rule.outcomes.no },
   ];
   const target = normalize([Math.max(0.05, rule.prior), Math.max(0.05, 1 - rule.prior)]);
   const qArr = qFromPrices(target, b);
   const pNow = ammPrices(qArr, b);
 
   const side = ev.participant === 2 ? fixture.awayTeam : ev.participant === 1 ? fixture.homeTeam : "";
-  const title = side ? `${side}: ${rule.question}` : rule.question;
+  const title = rule.banner(side);
 
   return {
     marketId,

@@ -28,11 +28,10 @@ export function Nav() {
   const source = data?.source;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/5 bg-pitch-900/80 backdrop-blur">
+    <header className="sticky top-0 z-30 border-b border-white/5 bg-night-900/85 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3">
         <Link href="/" className="flex items-center gap-2">
-          <span className="text-xl">🏁</span>
-          <span className="font-semibold tracking-tight">Final Whistle</span>
+          <span className="display text-xl leading-none text-board-400">FINAL WHISTLE</span>
         </Link>
 
         <nav className="ml-4 hidden gap-1 sm:flex">
@@ -44,7 +43,7 @@ export function Nav() {
                 href={l.href}
                 className={clsx(
                   "rounded-lg px-3 py-1.5 text-sm transition",
-                  active ? "bg-white/10 text-chalk" : "text-chalk/60 hover:text-chalk",
+                  active ? "bg-white/10 text-chalk" : "text-muted hover:text-chalk",
                 )}
               >
                 {l.label}
@@ -55,7 +54,7 @@ export function Nav() {
 
         <div className="ml-auto flex items-center gap-3">
           {source && (
-            <span className="chip hidden border border-white/10 bg-white/5 text-chalk/70 md:inline-flex" title={source.detail}>
+            <span className="chip hidden border border-white/10 bg-white/5 text-muted md:inline-flex" title={source.detail}>
               <span className={clsx("h-1.5 w-1.5 rounded-full", connected ? "bg-grass-400 live-dot" : "bg-chalk/30")} />
               TxLINE · {source.mode === "live" ? "Live" : "Replay"}
             </span>

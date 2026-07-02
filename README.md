@@ -21,6 +21,20 @@ Five market templates per fixture: **match result, over 2.5 goals, both teams to
 
 **⚡ Live micro-markets** — markets also open *dynamically from the match action* and lock the instant the play resolves: a `penalty` event spawns *"Will this penalty be scored?"*, a `corner` spawns *"Goal within 45s?"*, a dangerous attack spawns *"Shot from this attack?"*, a VAR check spawns *"Will the decision change?"*. In live mode they mint in real time from the TxLINE SSE stream (`/api/scores/stream`) — **verified during a real World Cup match** (a live `high_danger_possession` frame opened the market; the real shot seconds later settled it). Trading after the outcome is known is **structurally impossible**: every event runs through a synchronous lock-before-settle reducer on the server, so a post-lock trade is rejected in the same JS turn the resolving event lands ([TECHNICAL.md §9](TECHNICAL.md#9-live-micro-markets-event-driven), proven by `npm run test:micro` + `npm run test:stream`).
 
+### Why fans open it — and the business path
+The second-screen moment is the product: when the referee points to the spot,
+90 seconds of pure attention exist that no sportsbook currently monetizes well.
+Final Whistle bottles exactly that window — a one-tap call that locks with the
+kick. The engine is deliberately picky (penalties, dangerous free kicks,
+corners, box pressure, VAR — never throw-ins), so every card that appears is
+worth interrupting a fan for. Viable paths on top of the working build:
+**(1)** an AMM spread/fee on volume (the LMSR maker already prices every trade);
+**(2)** freemium — free coins to play, paid top-ups and season passes;
+**(3)** B2B: license the *Moments engine* (feed → trigger → lock → proof-settled
+payout) to broadcasters and sportsbooks as a white-label overlay, with
+sponsor-branded moments; **(4)** the aggregated one-tap flow is a live fan-
+sentiment feed with licensing value of its own.
+
 ### Two settlement paths (both wired, honestly labeled)
 | Mode | What happens | Default |
 |------|--------------|---------|

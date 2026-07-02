@@ -28,6 +28,7 @@ export interface MarketSummaryDTO {
   kind?: "fixed" | "micro";
   microQuestion?: string;
   deadlineClockSec?: number;
+  openedClockSec?: number;
   microParticipant?: 0 | 1 | 2;
 }
 

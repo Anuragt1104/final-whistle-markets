@@ -5,7 +5,7 @@ import Link from "next/link";
 import clsx from "clsx";
 import { useWallet } from "./WalletProvider";
 import { postJson } from "./useApiData";
-import { StatusBadge, Spinner, Sparkline, ChangeChip } from "./ui";
+import { StatusBadge, Spinner, Sparkline, ChangeChip, TickerPrice } from "./ui";
 import { formatCents, formatUsdc, formatVolume, formatPnl } from "@/lib/format";
 import type { MarketDTO, PositionDTO } from "@/lib/dto";
 
@@ -150,7 +150,7 @@ export function MarketCard({
                 </span>
                 <div className="flex shrink-0 items-baseline gap-2">
                   {!settled && <ChangeChip delta={change} />}
-                  <span className="text-lg font-bold tabular-nums">{formatCents(price)}</span>
+                  <span className="text-lg font-bold"><TickerPrice price={price} /></span>
                 </div>
               </div>
               {held && (

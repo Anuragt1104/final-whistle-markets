@@ -130,6 +130,37 @@ store.ingestEvent(ev(48, 3030, "goal", 2, { 1: 0, 2: 1 })); // 30s later — ins
   assert("in-window goal resolves YES", m2?.status === "settled" && m2?.winningOutcome === "yes", `got ${m2?.winningOutcome}`);
 }
 
+// ── freekick_goal: only DANGEROUS free kicks open a market ───────────────────
+console.log("\nfreekick_goal (routine free kick → no market):");
+store.rewindFixture(FID);
+store.ingestEvent(ev(70, 500, "free_kick", 1, { 1: 0, 2: 0 })); // midfield, no danger before
+{
+  const m = microFor("freekick_goal");
+  assert("routine free kick does NOT open a market", !m);
+}
+
+console.log("\nfreekick_goal (danger → free kick → goal = YES):");
+store.rewindFixture(FID);
+store.ingestEvent(ev(71, 1000, "danger_possession", 1, { 1: 0, 2: 0 }));
+store.ingestEvent(ev(72, 1012, "free_kick", 1, { 1: 0, 2: 0 })); // 12s after danger → opens
+{
+  const m = microFor("freekick_goal");
+  assert("dangerous free kick opens a market", !!m);
+  store.ingestEvent(ev(73, 1040, "goal", 1, { 1: 1, 2: 0 })); // 28s later — inside 60s window
+  const m2 = microFor("freekick_goal");
+  assert("goal inside window settles YES", m2?.status === "settled" && m2?.winningOutcome === "yes", `got ${m2?.winningOutcome}`);
+}
+
+console.log("\nfreekick_goal (danger → free kick → nothing = NO):");
+store.rewindFixture(FID);
+store.ingestEvent(ev(74, 2000, "high_danger_possession", 2, { 1: 0, 2: 0 }));
+store.ingestEvent(ev(75, 2010, "free_kick", 2, { 1: 0, 2: 0 }));
+store.ingestEvent(ev(76, 2100, "throw_in", 1, { 1: 0, 2: 0 })); // 90s later — past window
+{
+  const m2 = microFor("freekick_goal");
+  assert("no goal in window settles NO", m2?.status === "settled" && m2?.winningOutcome === "no", `got ${m2?.winningOutcome}`);
+}
+
 // ── Seq dedupe: a stale/duplicate frame cannot re-open or mutate ─────────────
 console.log("\nSeq monotonicity:");
 store.rewindFixture(FID);

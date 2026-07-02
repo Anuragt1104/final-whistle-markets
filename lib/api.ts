@@ -44,6 +44,7 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     kind: m.kind,
     microQuestion: m.micro?.question,
     deadlineClockSec: m.micro?.deadlineClockSec,
+    openedClockSec: m.micro?.openedClockSec,
     microParticipant: m.micro?.participant,
   };
 }

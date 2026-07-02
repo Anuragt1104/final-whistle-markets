@@ -2,10 +2,12 @@
 // Live micro-market engine — pure trigger logic + event adapters.
 //
 // A single normalized MatchEvent feeds store.ingestEvent(); this module only
-// decides WHEN a micro-market opens, locks, and how it resolves. No store import
-// (kept side-effect free so it's trivially testable). See store.ingestEvent for
-// the synchronous lock-before-settle-before-open reducer that makes trading
-// after the outcome structurally impossible.
+// decides WHEN a moment opens, locks, and how it resolves — and how it reads
+// to a fan (broadcast-register banners, punchy outcomes). No store import.
+//
+// Trigger selection is deliberately opinionated: big moments only (penalties,
+// dangerous free kicks, corners, box pressure, VAR) — never throw-ins or
+// routine possession, so every card that appears is worth interrupting a fan.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type { Market, MatchEvent } from "./types";
@@ -97,13 +99,23 @@ export function normalizeLiveFrame(
 
 // ── trigger rules ─────────────────────────────────────────────────────────
 
+/** Recent-events context (most-recent first) so openers can read the play. */
+export interface MatchContext {
+  recent: MatchEvent[];
+}
+
 export interface TriggerRule {
   name: string;
+  /** Broadcast banner, e.g. "PENALTY — ARGENTINA". `side` may be "". */
+  banner(side: string): string;
+  /** The hook a fan answers. */
   question: string;
+  /** Outcome button labels (ids stay yes/no). */
+  outcomes: { yes: string; no: string };
   windowSec: number;
   /** starting Yes price in [0,1]. */
   prior: number;
-  shouldOpen(ev: MatchEvent): boolean;
+  shouldOpen(ev: MatchEvent, ctx: MatchContext): boolean;
   shouldLock(ev: MatchEvent, m: Market): boolean;
   resolve(ev: MatchEvent, m: Market): "yes" | "no" | null;
 }
@@ -130,13 +142,29 @@ function withinWindow(ev: MatchEvent, m: Market, windowSec: number): boolean {
   return m.micro !== undefined && ev.clockSec - m.micro.openedClockSec <= windowSec;
 }
 
+/** Did the same side have dangerous possession within `lookbackSec` before ev? */
+function dangerJustBefore(ev: MatchEvent, ctx: MatchContext, lookbackSec: number): boolean {
+  for (const r of ctx.recent) {
+    if (ev.clockSec - r.clockSec > lookbackSec) break; // recent is most-recent first
+    if (
+      (r.action === "high_danger_possession" || r.action === "danger_possession") &&
+      r.participant === ev.participant
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Actions that mean a penalty spot-kick has actually been taken (resolves it).
 const PENALTY_RESOLVERS = new Set(["goal", "shot", "free_kick", "goal_kick", "corner", "throw_in", "kickoff"]);
 
 export const TRIGGERS: TriggerRule[] = [
   {
     name: "penalty_scored",
-    question: "Will this penalty be scored?",
+    banner: (side) => (side ? `PENALTY — ${side.toUpperCase()}` : "PENALTY"),
+    question: "Does it hit the net?",
+    outcomes: { yes: "Scores", no: "Missed" },
     windowSec: 150,
     prior: 0.75,
     shouldOpen: (ev) => ev.action === "penalty" && ev.statusId < 5,
@@ -146,8 +174,25 @@ export const TRIGGERS: TriggerRule[] = [
     resolve: (ev, m) => (goalScoredForSide(ev, m) && withinWindow(ev, m, 150) ? "yes" : "no"),
   },
   {
+    name: "freekick_goal",
+    banner: (side) => (side ? `FREE KICK — ${side.toUpperCase()}` : "FREE KICK"),
+    question: "Goal inside 60 seconds?",
+    outcomes: { yes: "Goal", no: "No goal" },
+    windowSec: 60,
+    prior: 0.18,
+    // Only DANGEROUS free kicks: the same side must have had (high-)danger
+    // possession in the previous ~20s. Routine midfield free kicks stay silent.
+    shouldOpen: (ev, ctx) =>
+      ev.action === "free_kick" && ev.statusId < 5 && ev.participant !== 0 && dangerJustBefore(ev, ctx, 20),
+    shouldLock: (ev, m) =>
+      (goalScoredForSide(ev, m) && withinWindow(ev, m, 60)) || timedOut(ev, m, 60) || isPeriodEnd(ev),
+    resolve: (ev, m) => (goalScoredForSide(ev, m) && withinWindow(ev, m, 60) ? "yes" : "no"),
+  },
+  {
     name: "corner_to_goal",
-    question: "Goal within 45s of this corner?",
+    banner: (side) => (side ? `CORNER — ${side.toUpperCase()}` : "CORNER"),
+    question: "Goal inside 45 seconds?",
+    outcomes: { yes: "Goal", no: "Cleared" },
     windowSec: 45,
     prior: 0.12,
     shouldOpen: (ev) => ev.action === "corner" && ev.statusId < 5,
@@ -157,7 +202,9 @@ export const TRIGGERS: TriggerRule[] = [
   },
   {
     name: "danger_to_shot",
-    question: "Shot from this dangerous attack?",
+    banner: (side) => (side ? `${side.toUpperCase()} ARE IN` : "BIG CHANCE"),
+    question: "Shot away inside 30 seconds?",
+    outcomes: { yes: "Shot", no: "Snuffed out" },
     windowSec: 30,
     prior: 0.4,
     shouldOpen: (ev) => ev.action === "high_danger_possession" && ev.statusId < 5,
@@ -179,7 +226,9 @@ export const TRIGGERS: TriggerRule[] = [
   },
   {
     name: "var_overturn",
-    question: "Will this VAR check change the decision?",
+    banner: () => "VAR CHECK",
+    question: "Does the call flip?",
+    outcomes: { yes: "Overturned", no: "Stands" },
     windowSec: 180,
     prior: 0.3,
     shouldOpen: (ev) => ev.action === "var" && ev.statusId < 5,

@@ -96,15 +96,19 @@ export const SEED_FIXTURES: SeedFixture[] = [
       ev(6, 41, 2, 2, 1, 4, 3, 1, 1, 0, 0, "GOAL! Brazil 2-1 — Rodrygo strikes before the break (41')", "goal", 1),
       ev(7, 45, 3, 2, 1, 4, 3, 1, 1, 0, 0, "Half time — Brazil 2-1 Argentina", "halftime_finalised", 0),
       ev(8, 46, 4, 2, 1, 4, 3, 1, 1, 0, 0, "2nd half underway", "kickoff", 0),
+      // Dangerous free kick: danger possession then a free kick 15s later opens
+      // the FREE KICK moment (60s window) — no goal follows, so it times out NO.
+      ev(9, 55, 4, 2, 1, 4, 3, 1, 1, 0, 0, "Brazil building pressure on the edge of the box (55')", "danger_possession", 1, 3300),
+      ev(10, 55, 4, 2, 1, 4, 3, 1, 1, 0, 0, "Free kick Brazil — dangerous position! (55')", "free_kick", 1, 3315),
       // Penalty micro opens at 66' (score 2-1) — locks + resolves YES on the 67' goal.
-      ev(9, 66, 4, 2, 1, 5, 4, 2, 1, 0, 0, "PENALTY to Argentina! Messi steps up… (66')", "penalty", 2, 3960),
-      ev(10, 67, 4, 2, 2, 5, 4, 2, 1, 0, 0, "GOAL! Argentina 2-2 — Messi buries the penalty (67')", "goal", 2, 4020),
-      ev(11, 74, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Yellow card — Argentina (74')", "yellow_card", 2),
+      ev(11, 66, 4, 2, 1, 5, 4, 2, 1, 0, 0, "PENALTY to Argentina! Messi steps up… (66')", "penalty", 2, 3960),
+      ev(12, 67, 4, 2, 2, 5, 4, 2, 1, 0, 0, "GOAL! Argentina 2-2 — Messi buries the penalty (67')", "goal", 2, 4020),
+      ev(13, 74, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Yellow card — Argentina (74')", "yellow_card", 2),
       // Danger→shot micro opens at 77:40 — resolves YES on the 78' goal (20s later).
-      ev(12, 77, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Brazil pouring forward — dangerous attack! (77')", "high_danger_possession", 1, 4660),
-      ev(13, 78, 4, 3, 2, 6, 5, 2, 2, 0, 0, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')", "goal", 1, 4680),
-      ev(14, 90, 4, 3, 2, 6, 5, 2, 2, 0, 0, "Into added time — Brazil clinging on"),
-      ev(15, 94, 5, 3, 2, 6, 5, 2, 2, 0, 0, "FULL TIME — Brazil 3-2 Argentina", "game_finalised", 0),
+      ev(14, 77, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Brazil pouring forward — dangerous attack! (77')", "high_danger_possession", 1, 4660),
+      ev(15, 78, 4, 3, 2, 6, 5, 2, 2, 0, 0, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')", "goal", 1, 4680),
+      ev(16, 90, 4, 3, 2, 6, 5, 2, 2, 0, 0, "Into added time — Brazil clinging on"),
+      ev(17, 94, 5, 3, 2, 6, 5, 2, 2, 0, 0, "FULL TIME — Brazil 3-2 Argentina", "game_finalised", 0),
     ],
   },
 
