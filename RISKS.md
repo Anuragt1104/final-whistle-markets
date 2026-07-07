@@ -42,12 +42,12 @@ auto-dismiss. Items judged not-a-bug-for-this-build (e.g. `init_if_needed` with
 no close instruction) are documented above rather than changed.
 
 ## Known limitations
-1. **On-chain `validateStat` ABI.** The program builds and CPIs into `validateStat`
-   generically (`remaining_accounts` + serialized ix data) and gates settlement on
-   its success, but the exact argument serialization (FixtureSummary / MerkleNode
-   / Predicate / StatProof) must be finalized from the published Txoracle IDL
-   before flipping `on_chain` on mainnet/devnet. Off-chain verify is the labeled
-   interim path.
+1. **On-chain `validate_stat` ABI — RESOLVED.** The full trustless path is
+   executed and verified on devnet with a real match proof, including the
+   tampered-proof revert (see README tx links). The remaining integration choice
+   is purely operational: the web app defaults to off-chain verification for
+   demo smoothness, with the on-chain keeper flow available via
+   `program/scripts/devnet-trustless.ts`.
 2. **Stat-key encoding — CONFIRMED.** The `period*1000+base` mapping in
    `lib/stats.ts` was verified against the live `Stats` map (goals/yellows lined up
    exactly), so this is no longer an assumption. Still isolated in one file if TxLINE

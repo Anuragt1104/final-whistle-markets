@@ -118,21 +118,28 @@ Source in [`program/`](program/). Instructions: `initialize_market`, `deposit`,
 | **Mock-USDC mint** (6 dp) | [`DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb`](https://explorer.solana.com/address/DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb?cluster=devnet) |
 | TxLINE Txoracle (CPI target) | `6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J` |
 
-### ✅ Verified on-chain lifecycle (devnet)
-`program/scripts/devnet-demo.ts` runs the full settlement lifecycle against the
-deployed program with real transactions (`cd program && npx tsx scripts/devnet-demo.ts`):
+### ✅ TRUSTLESS settlement — verified on devnet with a REAL match
+`program/scripts/devnet-trustless.ts` runs the track's core ask end to end with
+**real TxLINE data** (USA v Belgium, World Cup): escrow → tamper check → a
+**non-authority keeper** settles via a **CPI into TxLINE `validate_stat`**
+against the anchored daily-roots PDA → winner claims.
 
 | Step | Tx |
 |---|---|
-| `initialize_market` | [`44xxGz…GNmbi`](https://explorer.solana.com/tx/44xxGzYT28tL6XVQ2Q8KdHe957D3x5td6qbtQUwU66phYU6ZZ5MJvTSCDD8TZmgNRqPbWXmmjetWZqeMMghGNmbi?cluster=devnet) |
-| `deposit` (100 mUSDC → escrow) | [`25UbUf…VpC8s`](https://explorer.solana.com/tx/25UbUfPQMhoP5cMaRbcBdZseMLmVtLZocMA5P3u6hUoimzyjHbfrofuMCYii1DSHRXgVvgR7Rg3peL8CEtgVpC8s?cluster=devnet) |
-| `settle_market` | [`2jaw4w…ZxJAb`](https://explorer.solana.com/tx/2jaw4wfMrNcuWpp41bhU7Go44xRf56aVfADRpfpQiKTWN9oBqRAVTZDpQe9BNouS3rhU6xetubunboLfSGrZxJAb?cluster=devnet) |
-| `claim` | [`5hee2a…JcoVG`](https://explorer.solana.com/tx/5hee2aRDq7sCQpSoAXSuV6tDBEyCeCRgSzJUTT2GDQQHPJ1ezCU4DfTqTg1uBgBzho14fxbtJaoxcFDKfkkJcoVG?cluster=devnet) |
+| `initialize_market` | [`2e4NEw…V9LtE`](https://explorer.solana.com/tx/2e4NEwQAUxtvGyzHLmqJQH5ALVgK7JXyMaAaJies1kNTMxvFF7MScSnoZ7zx4G452GffZa4LvAwShJJkNMTV9LtE?cluster=devnet) |
+| `deposit` (100 mUSDC → escrow) | [`2eYRCW…EjxXZ`](https://explorer.solana.com/tx/2eYRCWoWbpxbsYqBpGA4yNh6ri7UN4CN9dCDWCiQVvR8M3H9uppCGTtVQ4xkmoRnjTb6kzCRfLuRLG8tSLfEjxXZ?cluster=devnet) |
+| **Check gate**: tampered proof (goals value+3) | ❌ CPI failed → settlement **reverted** (as designed) |
+| `settle_market` — **trustless `validate_stat` CPI**, keeper ≠ authority | [`3QfZDT…247B8`](https://explorer.solana.com/tx/3QfZDThx3AXpiaE9YvhmQ56PBciWhPBHNunBY9Pp9DUNsK4TFzWQNJ2vcZ2zCd5tAX2tYphTneEETuk8TSE247B8?cluster=devnet) |
+| `claim` (escrow released by the proof) | [`45NZo5…t1FY2X`](https://explorer.solana.com/tx/45NZo5kkgGL7qG2mXGSjC27mGTDguY8Uu6Ed1TzeukRLsMzZrUUtFBvTfZxQwjuogWX9KVyRrSNcTzqAcGt1FY2X?cluster=devnet) |
 
-This run used the authority settlement path; the **trustless `validate_stat` CPI**
-signature is fully reverse-engineered from the Txoracle on-chain IDL and documented
-in [TECHNICAL.md](TECHNICAL.md#8-solana-program) (the IDL is saved at
+A standalone direct call is also verified —
+[`validate_stat` with a real proof](https://explorer.solana.com/tx/3jUMCZsWbLKByVuJpHqSqZBshCUyvsRU5JfNn4WnMVzSogW4fYrDfHjzWLSQ7X3qq753CJfRdxcmDeSw61h8nupZ?cluster=devnet)
+(`program/scripts/devnet-validate.ts`). Key integration facts (confirmed on
+devnet): roots PDA = `["daily_scores_roots", epochDay(u16 LE)]`; the REST
+`stat-validation` payload maps 1:1 onto the `validate_stat` args (see
+[TECHNICAL.md §8](TECHNICAL.md#8-solana-program); on-chain IDL saved at
 [`program/idl/txoracle.devnet.json`](program/idl/txoracle.devnet.json)).
+An authority-fallback lifecycle demo also exists (`devnet-demo.ts`).
 
 ### Build & (re)deploy
 ```bash

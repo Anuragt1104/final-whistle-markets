@@ -145,13 +145,24 @@ remaining_accounts, data }` + `invoke`), so the keeper constructs the
 `validateStat` instruction off-chain from the TxLINE proof and the program
 enforces it on-chain. `txoracle_program` is checked against the known devnet id.
 
-### On-chain status (honest scope)
-The program is **deployed and upgradeable on devnet**, and the full lifecycle
-(`initialize_market → deposit → settle_market → claim`) is **verified on devnet
-with real transactions** (see [README](README.md#-verified-on-chain-lifecycle-devnet)).
-The running app settles **off-chain by default** (`SETTLEMENT_MODE=off_chain`).
-The receipt labels which path was used (`proofSource`, `rootAnchored`). We do not
-hide the fallback.
+### On-chain status: TRUSTLESS PATH VERIFIED
+The program is deployed on devnet and the **trustless settlement is executed and
+verified with a real match** (USA v Belgium — tx links in the
+[README](README.md#-trustless-settlement--verified-on-devnet-with-a-real-match)):
+a keeper with **no authority** settled the market through a **CPI into Txoracle
+`validate_stat`** against the anchored daily-roots PDA, and a **tampered stat
+value made the CPI fail and the settlement revert** (the custom check gate the
+brief asks for). Confirmed integration facts:
+- Daily roots PDA: `["daily_scores_roots", epochDay as u16 LE]` (accounts exist
+  per day on devnet, ~9.2KB each).
+- REST `stat-validation` → `validate_stat` arg mapping is 1:1 as documented
+  below; hashes are 32-byte arrays; `ts` is the proof's millisecond timestamp.
+- The keeper builds the instruction client-side (`devnet-trustless.ts`) and our
+  `settle_market` forwards it via `remaining_accounts` + raw ix data.
+
+The running web app still settles **off-chain by default**
+(`SETTLEMENT_MODE=off_chain`) for demo smoothness; receipts label the path used
+(`proofSource`, `rootAnchored`).
 
 ### `validate_stat` — the trustless CPI target (from the on-chain Txoracle IDL)
 Fetched from devnet (`anchor idl fetch 6pW64g…`), saved at
