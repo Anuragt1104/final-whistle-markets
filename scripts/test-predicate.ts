@@ -2,7 +2,7 @@
 // Deterministic acceptance tests for the settlement core: predicate resolution,
 // three-stage Merkle proofs, and the LMSR AMM. Run with `npm run test:predicate`.
 
-import { buildMarketSpec, resolve } from "../lib/predicate";
+import { buildCustomPropSpec, buildMarketSpec, resolve, validateCustomProp, VOID_OUTCOME } from "../lib/predicate";
 import { BASE_KEY, PERIOD, statKey, type StatSource } from "../lib/stats";
 import { generateProof, verifyValidation } from "../lib/merkle";
 import { prices, tradeCost, sharesForBudget } from "../lib/amm";
@@ -87,6 +87,84 @@ const three: StatSource = { score: { home: 2, away: 1 }, corners: { home: 0, awa
 const fxa = fx("17588227");
 assert("total>2.5 is NO at exactly 2 goals", resolve(buildMarketSpec("total_goals_over", fxa, { threshold: 2.5 }).predicate, two).winningOutcome === "no");
 assert("total>2.5 is YES at 3 goals", resolve(buildMarketSpec("total_goals_over", fxa, { threshold: 2.5 }).predicate, three).winningOutcome === "yes");
+
+// ── first_to_score ───────────────────────────────────────────────────────────
+console.log("\nFirst to score:");
+{
+  const f = fx("17588227");
+  const base = { corners: { home: 0, away: 0 }, yellowCards: { home: 0, away: 0 }, redCards: { home: 0, away: 0 } };
+  const spec = buildMarketSpec("first_to_score", f);
+  assert("has home/away/none outcomes", spec.outcomes.map((o) => o.id).join(",") === "home,away,none");
+
+  const goalless: StatSource = { ...base, score: { home: 0, away: 0 } };
+  assert("0-0 → none", resolve(spec.predicate, goalless).winningOutcome === "none");
+
+  const homeOnly: StatSource = { ...base, score: { home: 2, away: 0 } };
+  assert("2-0 → home (provable from final score)", resolve(spec.predicate, homeOnly).winningOutcome === "home");
+
+  const awayOnly: StatSource = { ...base, score: { home: 0, away: 1 } };
+  assert("0-1 → away", resolve(spec.predicate, awayOnly).winningOutcome === "away");
+
+  const bothOrdered: StatSource = { ...base, score: { home: 2, away: 1 }, firstScorer: "away" };
+  assert("2-1 with feed order 'away' → away", resolve(spec.predicate, bothOrdered).winningOutcome === "away");
+
+  const bothUnknown: StatSource = { ...base, score: { home: 2, away: 1 } };
+  assert("2-1 with unknown order → VOID (refund)", resolve(spec.predicate, bothUnknown).winningOutcome === VOID_OUTCOME);
+}
+
+// ── custom props ─────────────────────────────────────────────────────────────
+console.log("\nCustom props:");
+{
+  const f = fx("17588227"); // Brazil 3-2 Argentina, corners 6+5=11
+  const src = finalStatSource("17588227");
+
+  const cornersSum = buildCustomPropSpec(f, {
+    statA: statKey(BASE_KEY.P1_CORNERS, PERIOD.FULL_MATCH),
+    statB: statKey(BASE_KEY.P2_CORNERS, PERIOD.FULL_MATCH),
+    combinator: "add",
+    comparison: ">",
+    threshold: 10,
+  });
+  assert(
+    "canonical string encodes the rule",
+    cornersSum.predicate.canonicalString === "full_time.home_corners + full_time.away_corners > 10",
+    cornersSum.predicate.canonicalString,
+  );
+  assert("corners 6+5 > 10 → yes", resolve(cornersSum.predicate, src).winningOutcome === "yes");
+
+  const marginTwo = buildCustomPropSpec(f, {
+    statA: statKey(BASE_KEY.P1_GOALS, PERIOD.FULL_MATCH),
+    statB: statKey(BASE_KEY.P2_GOALS, PERIOD.FULL_MATCH),
+    combinator: "subtract",
+    comparison: ">=",
+    threshold: 2,
+  });
+  assert("3-2 margin >= 2 → no", resolve(marginTwo.predicate, src).winningOutcome === "no");
+
+  const singleStat = buildCustomPropSpec(f, {
+    statA: statKey(BASE_KEY.P2_GOALS, PERIOD.FULL_MATCH),
+    combinator: "single",
+    comparison: "==",
+    threshold: 2,
+  });
+  assert("away goals == 2 → yes", resolve(singleStat.predicate, src).winningOutcome === "yes");
+
+  let threw = false;
+  try {
+    validateCustomProp({ statA: 1, combinator: "add", comparison: ">", threshold: 1 });
+  } catch {
+    threw = true;
+  }
+  assert("rejects 'add' without a second stat", threw);
+
+  threw = false;
+  try {
+    validateCustomProp({ statA: 99, combinator: "single", comparison: ">", threshold: 1 });
+  } catch {
+    threw = true;
+  }
+  assert("rejects unknown stat keys", threw);
+}
 
 // ── Merkle proof verify + tamper ─────────────────────────────────────────────
 console.log("\nMerkle proofs:");

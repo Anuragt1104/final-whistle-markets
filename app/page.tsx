@@ -107,6 +107,18 @@ export default function LobbyPage() {
             {data?.source && (
               <Stat label="Data" value={`TxLINE ${data.source.mode === "live" ? "live" : "replay"}`} />
             )}
+            <Link href="/whistleboard" className="chip border border-board-500/25 bg-board-500/10 text-board-400 transition hover:border-board-500/50">
+              Whistleboard →
+            </Link>
+            <Link href="/season" className="chip border border-grass-500/25 bg-grass-500/10 text-grass-300 transition hover:border-grass-500/50">
+              Season ladder →
+            </Link>
+            <Link href="/analytics" className="chip border border-white/10 bg-white/5 text-muted transition hover:border-white/25">
+              Market pulse →
+            </Link>
+            <Link href="/props" className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 transition hover:border-sky-500/50">
+              Write a prop →
+            </Link>
           </div>
         </div>
       </section>

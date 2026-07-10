@@ -58,6 +58,7 @@ export function MarketCard({
   }, [selected, amount, market.marketId, market.tradable]);
 
   function labelFor(id: string) {
+    if (id === "void") return "Voided — stakes refunded";
     return market.outcomes.find((o) => o.id === id)?.label ?? id;
   }
 
@@ -90,7 +91,9 @@ export function MarketCard({
 
   async function settle() {
     setBusy(true); setErr(null);
-    try { await postJson(`/api/markets/${market.marketId}/settle`, {}); }
+    try {
+      await postJson(`/api/markets/${market.marketId}/settle`, wallet ? { wallet } : {});
+    }
     catch (e: any) { setErr(e?.message ?? "Settlement failed"); }
     finally { setBusy(false); }
   }
@@ -115,7 +118,14 @@ export function MarketCard({
       {/* header */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="truncate font-semibold leading-tight">{market.title}</h3>
+          <h3 className="flex items-center gap-1.5 truncate font-semibold leading-tight">
+            <span className="truncate">{market.title}</span>
+            {market.kind === "custom" && (
+              <span className="chip shrink-0 border border-sky-500/25 bg-sky-500/10 text-[10px] text-sky-300">
+                custom prop
+              </span>
+            )}
+          </h3>
           <p className="mt-0.5 line-clamp-1 text-xs text-chalk/45">{market.ruleText}</p>
         </div>
         {settled ? <StatusBadge status="settled" /> : <Sparkline series={series} />}

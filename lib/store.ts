@@ -11,19 +11,37 @@
 import { APP_VERSION, getConfig, USDC_UNIT } from "./config";
 import { prices as ammPrices, sharesForBudget, sellShares as ammSell } from "./amm";
 import { verifyValidation } from "./merkle";
-import { createMarketsForFixture, createMicroMarket } from "./markets";
+import { createCustomPropMarket, createMarketsForFixture, createMicroMarket } from "./markets";
+import { createMacroMarkets } from "./macro";
 import { normalizeLiveFrame, normalizeReplayEvent, TRIGGERS, triggerByName } from "./liveEngine";
-import { resolve } from "./predicate";
+import { resolve, VOID_OUTCOME, type CustomPropParams } from "./predicate";
+import {
+  XP,
+  awardBadge,
+  canUseStreakShield,
+  dayKey,
+  emptyProfile,
+  hitRate,
+  rankForXp,
+  streakMultiplier,
+  type PlayerProfile,
+} from "./engagement";
 import { gameStateLabel, isFinalGameState, type StatSource } from "./stats";
 import { createTxlineSource, type TxlineSource, type NormalizedFixture, type ScoreState } from "./txline";
 import { getSeedFixture, SEED_FIXTURES, type ReplayEvent } from "./seed/fixtures";
 import type {
   Fixture,
+  KeeperTip,
   Market,
   MatchEvent,
+  MatchPass,
+  Parlay,
+  ParlayLeg,
   Position,
   ReplayState,
+  SentimentEvent,
   SettlementReceipt,
+  Squad,
   WalletAccount,
 } from "./types";
 
@@ -88,6 +106,15 @@ class Store {
   receipts = new Map<string, SettlementReceipt>();
   accounts = new Map<string, WalletAccount>();
   settleErrors = new Map<string, string>();
+  // Engagement / hook layer
+  profiles = new Map<string, PlayerProfile>();
+  parlays = new Map<string, Parlay>();
+  sentiment: SentimentEvent[] = [];
+  matchPasses = new Map<string, MatchPass>(); // key: fixtureId:wallet
+  squads = new Map<string, Squad>();
+  keeperTips: KeeperTip[] = [];
+  /** Wallet that last settled a market (for tip-the-keeper). */
+  lastSettler = new Map<string, string>();
   version = 0;
   liveLoading = false;
   liveError: string | null = null;
@@ -145,7 +172,8 @@ class Store {
   }
 
   // ── live loading (real TxLINE data) ──────────────────────────────────────
-  private static MAX_FINISHED = 24;
+  // High enough to cover the full 104-match tournament schedule.
+  private static MAX_FINISHED = 120;
 
   private makeFixtureFromLive(nf: NormalizedFixture): Fixture {
     return {
@@ -183,6 +211,13 @@ class Store {
     // already ingested a fresher event, the snapshot is stale — skip it so it
     // can't roll fixture state backwards.
     if (s.lastSeq <= (this.lastProcessedSeq.get(fixtureId) ?? 0)) return;
+    // First-scorer tracking (snapshot path): only deducible when exactly one
+    // side has scored so far. If both appear at once (poll gap / cold load of a
+    // finished match) the order was never observed — leave undefined (voids).
+    if (!f.firstScorer && f.score.home === 0 && f.score.away === 0) {
+      if (s.score.home > 0 && s.score.away === 0) f.firstScorer = "home";
+      else if (s.score.away > 0 && s.score.home === 0) f.firstScorer = "away";
+    }
     f.score = s.score;
     f.corners = s.corners;
     f.yellowCards = s.yellowCards;
@@ -227,6 +262,8 @@ class Store {
       }
       this.liveLoading = false;
       this.bump(); // schedule shows immediately; scores fill in next
+
+      this.seedMacro();
 
       // Fetch scores for started/finished fixtures (bounded concurrency).
       await mapLimit(scoredCandidates, 6, async (nf) => {
@@ -339,6 +376,13 @@ class Store {
     this.receipts.clear();
     this.accounts.clear();
     this.settleErrors.clear();
+    this.profiles.clear();
+    this.parlays.clear();
+    this.sentiment = [];
+    this.matchPasses.clear();
+    this.squads.clear();
+    this.keeperTips = [];
+    this.lastSettler.clear();
     this.lastProcessedSeq.clear(); // else post-reset replay events get deduped
     this.recentEvents.clear();
 
@@ -378,6 +422,36 @@ class Store {
         for (const ev of sf.timeline) this.applyEvent(fixture.fixtureId, ev);
       }
     });
+    this.seedMacro();
+  }
+
+  /** Tournament-level markets + a synthetic "tournament" fixture for DTO lookups. */
+  private seedMacro() {
+    if (!this.fixtures.has("tournament")) {
+      this.fixtures.set("tournament", {
+        fixtureId: "tournament",
+        competitionId: 72,
+        competition: "FIFA World Cup 2026",
+        homeTeamId: 0,
+        homeTeam: "World Cup",
+        awayTeamId: 0,
+        awayTeam: "Tournament",
+        kickoffTime: this.bootTime + 60 * 86400,
+        status: "open",
+        txlineSource: this.source.mode,
+        minute: 0,
+        gameState: 1,
+        gameStateLabel: "Tournament",
+        score: { home: 0, away: 0 },
+        corners: { home: 0, away: 0 },
+        yellowCards: { home: 0, away: 0 },
+        redCards: { home: 0, away: 0 },
+        lastSeq: 0,
+      });
+    }
+    for (const m of createMacroMarkets([...this.fixtures.values()].filter((f) => f.fixtureId !== "tournament"), this.bootTime)) {
+      if (!this.markets.has(m.marketId)) this.markets.set(m.marketId, m);
+    }
   }
 
   // ── pub/sub ──────────────────────────────────────────────────────────────
@@ -429,6 +503,7 @@ class Store {
   }
 
   fixtureCategory(f: Fixture): FixtureCategory {
+    if (f.fixtureId === "tournament") return "upcoming";
     if (isFinalGameState(f.gameState) || f.status === "final") return "finished";
     if (f.status === "live" || (f.gameState >= 2 && !isFinalGameState(f.gameState))) return "live";
     return "upcoming";
@@ -452,6 +527,7 @@ class Store {
       corners: fixture.corners,
       yellowCards: fixture.yellowCards,
       redCards: fixture.redCards,
+      firstScorer: fixture.firstScorer,
     };
   }
 
@@ -505,22 +581,79 @@ class Store {
     if (!Number.isFinite(budgetWhole) || budgetWhole <= 0) throw new Error("Amount must be positive");
 
     const acct = this.ensureWallet(wallet);
-    const budgetBase = Math.round(budgetWhole * USDC_UNIT);
-    if (acct.balance < budgetBase) throw new Error("Insufficient mock-USDC balance");
+    let spendWhole = budgetWhole;
+    let usedPassChip = false;
+
+    // Match Pass: free Moment chips (ignore streak multiplier — chips are flat).
+    if (m.kind === "micro") {
+      const pass = this.matchPasses.get(`${m.fixtureId}:${wallet}`);
+      if (pass && pass.chipsLeft > 0) {
+        const chip = Math.min(pass.chipsLeft, budgetWhole);
+        if (chip >= budgetWhole) {
+          pass.chipsLeft -= budgetWhole;
+          usedPassChip = true;
+          spendWhole = 0;
+        }
+      }
+      // Moment streak multiplier on paid stakes.
+      if (!usedPassChip) {
+        const prof = this.ensureProfile(wallet);
+        const mult = streakMultiplier(prof.momentStreak);
+        if (mult > 1) spendWhole = budgetWhole; // stake stays; effective shares boosted below via budget
+        // Apply multiplier by increasing the budget the LMSR sees while charging the user the base.
+        // User pays budgetWhole; market receives budgetWhole * mult worth of buying power.
+        if (mult > 1) {
+          const quoteBoosted = sharesForBudget(this.qArr(m), m.b, i, budgetWhole * mult);
+          const costBase = Math.round(budgetWhole * USDC_UNIT);
+          if (acct.balance < costBase) throw new Error("Insufficient mock-USDC balance");
+          m.q[outcome] = (m.q[outcome] ?? 0) + quoteBoosted.shares;
+          acct.balance -= costBase;
+          m.volume += costBase;
+          this.upsertPosition(m, wallet, outcome, quoteBoosted.shares, costBase);
+          this.pushHistory(m);
+          this.onTradeEngagement(wallet, m, outcome, budgetWhole);
+          this.bump();
+          return {
+            shares: quoteBoosted.shares,
+            cost: costBase,
+            avgPrice: quoteBoosted.avgPrice,
+            newBalance: acct.balance,
+            prices: this.impliedFor(m),
+          };
+        }
+      }
+    }
+
+    const budgetBase = usedPassChip ? 0 : Math.round(spendWhole * USDC_UNIT);
+    if (!usedPassChip && acct.balance < budgetBase) throw new Error("Insufficient mock-USDC balance");
 
     const quote = sharesForBudget(this.qArr(m), m.b, i, budgetWhole);
-    const costBase = Math.min(budgetBase, Math.round(quote.cost * USDC_UNIT));
+    const costBase = usedPassChip ? 0 : Math.min(budgetBase, Math.round(quote.cost * USDC_UNIT));
 
     m.q[outcome] = (m.q[outcome] ?? 0) + quote.shares;
-    acct.balance -= costBase;
-    m.volume += costBase;
+    if (!usedPassChip) acct.balance -= costBase;
+    m.volume += usedPassChip ? Math.round(budgetWhole * USDC_UNIT) : costBase;
 
-    const posId = `pos-${marketId}-${wallet.slice(0, 8)}-${outcome}`;
+    this.upsertPosition(m, wallet, outcome, quote.shares, costBase || Math.round(budgetWhole * USDC_UNIT * 0.01));
+    this.pushHistory(m);
+    this.onTradeEngagement(wallet, m, outcome, budgetWhole);
+    this.bump();
+    return {
+      shares: quote.shares,
+      cost: costBase,
+      avgPrice: quote.avgPrice,
+      newBalance: acct.balance,
+      prices: this.impliedFor(m),
+    };
+  }
+
+  private upsertPosition(m: Market, wallet: string, outcome: string, shares: number, costBase: number) {
+    const posId = `pos-${m.marketId}-${wallet.slice(0, 8)}-${outcome}`;
     let pos = this.positions.get(posId);
     if (!pos) {
       pos = {
         positionId: posId,
-        marketId,
+        marketId: m.marketId,
         fixtureId: m.fixtureId,
         wallet,
         outcome,
@@ -532,19 +665,9 @@ class Store {
       };
       this.positions.set(posId, pos);
     }
-    pos.shares += quote.shares;
+    pos.shares += shares;
     pos.costBasis += costBase;
     pos.updatedAt = nowSec();
-
-    this.pushHistory(m);
-    this.bump();
-    return {
-      shares: quote.shares,
-      cost: costBase,
-      avgPrice: quote.avgPrice,
-      newBalance: acct.balance,
-      prices: this.impliedFor(m),
-    };
   }
 
   sell(marketId: string, wallet: string, outcome: string, sharesToSell: number): TradeResult {
@@ -581,6 +704,44 @@ class Store {
       newBalance: acct.balance,
       prices: this.impliedFor(m),
     };
+  }
+
+  // ── custom props (user-authored parametric markets / insurance) ─────────
+  createCustomProp(
+    fixtureId: string,
+    wallet: string,
+    params: CustomPropParams,
+    opts: { side?: "yes" | "no"; stake?: number } = {},
+  ): { market: Market; trade?: TradeResult } {
+    const fixture = this.fixtures.get(fixtureId);
+    if (!fixture) throw new Error("Fixture not found");
+    if (isFinalGameState(fixture.gameState) || fixture.status === "final") {
+      throw new Error("Match is already final — props must be created before full time");
+    }
+    const market = createCustomPropMarket(fixture, params, wallet, nowSec());
+    if (this.markets.has(market.marketId)) {
+      throw new Error("You already created an identical prop for this match");
+    }
+    // Mirror fixture state so in-play props are tradable immediately.
+    market.status = this.fixtureCategory(fixture) === "live" ? "live" : "open";
+    this.markets.set(market.marketId, market);
+    let trade: TradeResult | undefined;
+    if (opts.stake && opts.stake > 0) {
+      try {
+        trade = this.buy(market.marketId, wallet, opts.side ?? "yes", opts.stake);
+      } catch (e) {
+        this.markets.delete(market.marketId); // roll back an unfunded policy
+        throw e;
+      }
+    }
+    this.bump();
+    return { market, trade };
+  }
+
+  listCustomMarkets(): Market[] {
+    return [...this.markets.values()]
+      .filter((m) => m.kind === "custom")
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   // ── settlement ─────────────────────────────────────────────────────────
@@ -655,13 +816,22 @@ class Store {
     const result = resolve(predicate, finalStats);
 
     // Redeem shares: winning shares pay 1 mock-USDC (USDC_UNIT) each.
+    // A VOID resolution (e.g. first_to_score where goal order was never
+    // observed) refunds every position its cost basis instead.
+    const isVoid = result.winningOutcome === VOID_OUTCOME;
     const positions = this.positionsForMarket(marketId);
     let winningShares = 0;
     let totalCostBasis = 0;
     let winners = 0;
+    let refunded = 0;
     for (const p of positions) {
       totalCostBasis += p.costBasis;
-      if (p.outcome === result.winningOutcome) {
+      if (isVoid) {
+        p.claimStatus = "won";
+        p.payout = p.costBasis; // full refund
+        refunded += p.costBasis;
+        winners++;
+      } else if (p.outcome === result.winningOutcome) {
         p.claimStatus = "won";
         p.payout = Math.round(p.shares * USDC_UNIT);
         winningShares += p.shares;
@@ -671,7 +841,7 @@ class Store {
         p.payout = 0;
       }
     }
-    const winningRedemption = Math.round(winningShares * USDC_UNIT);
+    const winningRedemption = isVoid ? refunded : Math.round(winningShares * USDC_UNIT);
 
     const receiptId = `rcpt-${marketId}`;
     const receipt: SettlementReceipt = {
@@ -706,8 +876,14 @@ class Store {
     market.winningOutcome = result.winningOutcome;
     market.settlementReceiptId = receiptId;
     this.settleErrors.delete(marketId);
+    this.reconcileParlaysForMarket(marketId);
     this.bump();
     return { ok: true, receipt, status: "settled" };
+  }
+
+  /** Record which wallet triggered settlement (for tip-the-keeper). */
+  noteSettler(marketId: string, wallet: string) {
+    if (wallet) this.lastSettler.set(marketId, wallet);
   }
 
   async settleFixture(fixtureId: string): Promise<SettleOutcome[]> {
@@ -798,7 +974,13 @@ class Store {
     const f = this.fixtures.get(ev.fixtureId);
     if (!f) return;
     const s = ev.stats;
-    f.score = { home: s[1] ?? f.score.home, away: s[2] ?? f.score.away };
+    const newScore = { home: s[1] ?? f.score.home, away: s[2] ?? f.score.away };
+    // First-scorer tracking (event path): the first goal seen on the stream.
+    if (!f.firstScorer && f.score.home === 0 && f.score.away === 0) {
+      if (newScore.home > 0 && newScore.away === 0) f.firstScorer = "home";
+      else if (newScore.away > 0 && newScore.home === 0) f.firstScorer = "away";
+    }
+    f.score = newScore;
     f.yellowCards = { home: s[3] ?? f.yellowCards.home, away: s[4] ?? f.yellowCards.away };
     f.redCards = { home: s[5] ?? f.redCards.home, away: s[6] ?? f.redCards.away };
     f.corners = { home: s[7] ?? f.corners.home, away: s[8] ?? f.corners.away };
@@ -823,14 +1005,17 @@ class Store {
       if (p.outcome === outcome) {
         p.claimStatus = "won";
         p.payout = Math.round(p.shares * USDC_UNIT);
+        this.onMomentResolved(p.wallet, true);
       } else {
         p.claimStatus = "lost";
         p.payout = 0;
+        this.onMomentResolved(p.wallet, false);
       }
     }
     market.status = "settled";
     market.winningOutcome = outcome;
     if (market.micro) market.micro.resolvedOutcome = outcome;
+    this.reconcileParlaysForMarket(market.marketId);
   }
 
   /** Backstop: lock+settle-NO any open micro whose window elapsed with no
@@ -844,6 +1029,431 @@ class Store {
         this.settleMicroMarket(m, "no");
       }
     }
+  }
+
+  // ── engagement: profiles, streaks, quests, parlays, sentiment, squads ───
+
+  ensureProfile(wallet: string): PlayerProfile {
+    let p = this.profiles.get(wallet);
+    if (!p) {
+      p = emptyProfile(wallet, nowSec());
+      this.profiles.set(wallet, p);
+    }
+    // Daily login drip (once per UTC day).
+    const today = dayKey(nowSec());
+    if (p.lastLoginDay !== today) {
+      p.lastLoginDay = today;
+      p.xp += XP.DAILY_LOGIN;
+      if (p.questDay !== today) {
+        p.questDay = today;
+        p.questMesoDone = false;
+        p.questMicroDone = false;
+        p.questClaimed = false;
+      }
+      p.updatedAt = nowSec();
+    }
+    return p;
+  }
+
+  private addXp(wallet: string, amount: number) {
+    const p = this.ensureProfile(wallet);
+    p.xp += amount;
+    p.updatedAt = nowSec();
+    if (p.xp >= 200) awardBadge(p, "caller");
+    if (p.xp >= 750) awardBadge(p, "whistler");
+    if (p.momentWins >= 10) awardBadge(p, "moment_hunter");
+    if (p.bestMomentStreak >= 5) awardBadge(p, "on_fire");
+    if (p.parlayWins >= 3) awardBadge(p, "parlay_king");
+  }
+
+  private pushSentiment(ev: Omit<SentimentEvent, "id" | "ts">) {
+    const entry: SentimentEvent = {
+      ...ev,
+      id: `sent-${nowSec()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: nowSec(),
+    };
+    this.sentiment.unshift(entry);
+    if (this.sentiment.length > 80) this.sentiment.length = 80;
+  }
+
+  private onTradeEngagement(wallet: string, m: Market, outcome: string, amountWhole: number) {
+    const p = this.ensureProfile(wallet);
+    const today = dayKey(nowSec());
+    if (p.questDay !== today) {
+      p.questDay = today;
+      p.questMesoDone = false;
+      p.questMicroDone = false;
+      p.questClaimed = false;
+    }
+    const label = m.outcomes.find((o) => o.id === outcome)?.label ?? outcome;
+    if (m.kind === "micro") {
+      this.addXp(wallet, XP.TRADE_MICRO);
+      p.questMicroDone = true;
+      this.pushSentiment({
+        fixtureId: m.fixtureId,
+        marketId: m.marketId,
+        kind: "micro",
+        outcome,
+        label: `${m.title}: ${label}`,
+        amount: amountWhole,
+        walletShort: wallet.slice(0, 4),
+      });
+    } else if (m.kind === "macro") {
+      this.addXp(wallet, XP.MACRO_TRADE);
+      this.pushSentiment({
+        fixtureId: m.fixtureId,
+        marketId: m.marketId,
+        kind: "macro",
+        outcome,
+        label: `${m.title}: ${label}`,
+        amount: amountWhole,
+        walletShort: wallet.slice(0, 4),
+      });
+    } else {
+      this.addXp(wallet, XP.TRADE_MESO);
+      p.mesoTrades++;
+      p.questMesoDone = true;
+      this.pushSentiment({
+        fixtureId: m.fixtureId,
+        marketId: m.marketId,
+        kind: "meso",
+        outcome,
+        label: `${m.title}: ${label}`,
+        amount: amountWhole,
+        walletShort: wallet.slice(0, 4),
+      });
+    }
+    // Auto-claim kickoff quest when both done.
+    if (p.questMesoDone && p.questMicroDone && !p.questClaimed) {
+      p.questClaimed = true;
+      this.addXp(wallet, XP.QUEST_KICKOFF);
+      awardBadge(p, "kickoff_quest");
+    }
+  }
+
+  private onMomentResolved(wallet: string, won: boolean) {
+    const p = this.ensureProfile(wallet);
+    if (won) {
+      p.momentWins++;
+      p.momentStreak++;
+      if (p.momentStreak > p.bestMomentStreak) p.bestMomentStreak = p.momentStreak;
+      this.addXp(wallet, XP.MOMENT_WIN);
+    } else {
+      p.momentLosses++;
+      this.addXp(wallet, XP.MOMENT_LOSS);
+      if (p.momentStreak > 0 && canUseStreakShield(p, nowSec())) {
+        p.streakShieldUsedAt = nowSec();
+        // shield: streak preserved
+      } else {
+        p.momentStreak = 0;
+      }
+    }
+    p.updatedAt = nowSec();
+  }
+
+  useStreakShield(wallet: string): PlayerProfile {
+    const p = this.ensureProfile(wallet);
+    if (!canUseStreakShield(p, nowSec())) throw new Error("Streak shield already used this week");
+    if (p.momentStreak === 0) throw new Error("No active streak to shield");
+    p.streakShieldUsedAt = nowSec();
+    p.updatedAt = nowSec();
+    this.bump();
+    return p;
+  }
+
+  profileDTO(wallet: string) {
+    const p = this.ensureProfile(wallet);
+    const rank = rankForXp(p.xp);
+    return {
+      ...p,
+      rank: rank.id,
+      rankLabel: rank.label,
+      nextRankAt: rank.nextAt,
+      streakMultiplier: streakMultiplier(p.momentStreak),
+      momentHitRate: hitRate(p.momentWins, p.momentLosses),
+      shieldAvailable: canUseStreakShield(p, nowSec()),
+      quest: {
+        day: p.questDay,
+        meso: p.questMesoDone,
+        micro: p.questMicroDone,
+        claimed: p.questClaimed,
+      },
+    };
+  }
+
+  whistleboard(limit = 20) {
+    return [...this.profiles.values()]
+      .map((p) => ({
+        wallet: p.wallet,
+        walletShort: `${p.wallet.slice(0, 4)}…${p.wallet.slice(-4)}`,
+        xp: p.xp,
+        rank: rankForXp(p.xp).label,
+        momentStreak: p.momentStreak,
+        bestMomentStreak: p.bestMomentStreak,
+        momentHitRate: hitRate(p.momentWins, p.momentLosses),
+        momentWins: p.momentWins,
+        mesoTrades: p.mesoTrades,
+        parlayWins: p.parlayWins,
+        badges: p.badges,
+        streakMultiplier: streakMultiplier(p.momentStreak),
+      }))
+      .sort((a, b) => b.xp - a.xp || b.momentHitRate - a.momentHitRate)
+      .slice(0, limit);
+  }
+
+  // ── parlays ────────────────────────────────────────────────────────────
+  createParlay(
+    wallet: string,
+    fixtureId: string,
+    legs: { marketId: string; outcome: string }[],
+    stakeWhole: number,
+  ): Parlay {
+    if (legs.length < 2 || legs.length > 4) throw new Error("Parlay needs 2–4 legs");
+    if (!Number.isFinite(stakeWhole) || stakeWhole <= 0) throw new Error("Stake must be positive");
+    const fixture = this.fixtures.get(fixtureId);
+    if (!fixture) throw new Error("Fixture not found");
+
+    const built: ParlayLeg[] = [];
+    let combined = 1;
+    for (const leg of legs) {
+      const m = this.markets.get(leg.marketId);
+      if (!m) throw new Error(`Market ${leg.marketId} not found`);
+      if (m.fixtureId !== fixtureId) throw new Error("All legs must be from the same match");
+      if (!this.isTradable(m)) throw new Error(`Market ${m.title} is ${m.status}`);
+      const price = this.impliedFor(m)[leg.outcome];
+      if (price == null) throw new Error(`Unknown outcome on ${m.title}`);
+      const label = m.outcomes.find((o) => o.id === leg.outcome)?.label ?? leg.outcome;
+      built.push({
+        marketId: leg.marketId,
+        outcome: leg.outcome,
+        label: `${m.title}: ${label}`,
+        entryPrice: price,
+      });
+      combined *= price;
+    }
+    combined = Math.max(0.01, Math.min(0.95, combined));
+    const stake = Math.round(stakeWhole * USDC_UNIT);
+    const acct = this.ensureWallet(wallet);
+    if (acct.balance < stake) throw new Error("Insufficient mock-USDC balance");
+    acct.balance -= stake;
+
+    const parlayId = `parlay-${fixtureId}-${wallet.slice(0, 6)}-${nowSec()}`;
+    const potentialPayout = Math.round(stake / combined);
+    const parlay: Parlay = {
+      parlayId,
+      wallet,
+      fixtureId,
+      legs: built,
+      stake,
+      combinedPrice: combined,
+      potentialPayout,
+      status: "open",
+      createdAt: nowSec(),
+    };
+    this.parlays.set(parlayId, parlay);
+    this.addXp(wallet, XP.PARLAY_PLACE);
+    this.pushSentiment({
+      fixtureId,
+      marketId: parlayId,
+      kind: "parlay",
+      outcome: "parlay",
+      label: `${built.length}-leg parlay @ ${(combined * 100).toFixed(0)}¢`,
+      amount: stakeWhole,
+      walletShort: wallet.slice(0, 4),
+    });
+    this.bump();
+    return parlay;
+  }
+
+  private reconcileParlaysForMarket(marketId: string) {
+    for (const p of this.parlays.values()) {
+      if (p.status !== "open") continue;
+      if (!p.legs.some((l) => l.marketId === marketId)) continue;
+      let allSettled = true;
+      let won = true;
+      for (const leg of p.legs) {
+        const m = this.markets.get(leg.marketId);
+        if (!m || m.status !== "settled") {
+          allSettled = false;
+          break;
+        }
+        if (m.winningOutcome === "void") {
+          // void leg → void whole parlay (refund)
+          p.status = "void";
+          p.settledAt = nowSec();
+          const acct = this.ensureWallet(p.wallet);
+          acct.balance += p.stake;
+          break;
+        }
+        if (m.winningOutcome !== leg.outcome) won = false;
+      }
+      if (p.status === "void") continue;
+      if (!allSettled) continue;
+      p.status = won ? "won" : "lost";
+      p.settledAt = nowSec();
+      if (won) {
+        this.addXp(p.wallet, XP.PARLAY_WIN);
+        const prof = this.ensureProfile(p.wallet);
+        prof.parlayWins++;
+      }
+    }
+  }
+
+  claimParlay(parlayId: string, wallet: string): { payout: number; tx: string } {
+    const p = this.parlays.get(parlayId);
+    if (!p) throw new Error("Parlay not found");
+    if (p.wallet !== wallet) throw new Error("Not your parlay");
+    if (p.status === "claimed") throw new Error("Already claimed");
+    if (p.status === "lost") throw new Error("Parlay lost");
+    if (p.status === "open") throw new Error("Parlay still open");
+    if (p.status === "void") throw new Error("Already refunded");
+    const payout = p.potentialPayout;
+    p.status = "claimed";
+    p.claimTx = fakeSig(`parlay:${parlayId}`);
+    this.ensureWallet(wallet).balance += payout;
+    this.bump();
+    return { payout, tx: p.claimTx };
+  }
+
+  parlaysForWallet(wallet: string): Parlay[] {
+    return [...this.parlays.values()]
+      .filter((p) => p.wallet === wallet)
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  // ── match pass ─────────────────────────────────────────────────────────
+  buyMatchPass(fixtureId: string, wallet: string): MatchPass {
+    const f = this.fixtures.get(fixtureId);
+    if (!f) throw new Error("Fixture not found");
+    if (f.fixtureId === "tournament") throw new Error("Match Pass is for live fixtures");
+    const key = `${fixtureId}:${wallet}`;
+    if (this.matchPasses.has(key)) throw new Error("You already have a Match Pass for this fixture");
+    const price = 25 * USDC_UNIT;
+    const acct = this.ensureWallet(wallet);
+    if (acct.balance < price) throw new Error("Insufficient mock-USDC balance");
+    acct.balance -= price;
+    const pass: MatchPass = {
+      fixtureId,
+      wallet,
+      chipsLeft: 30, // $30 of free Moment chips
+      purchasedAt: nowSec(),
+    };
+    this.matchPasses.set(key, pass);
+    this.addXp(wallet, XP.MATCH_PASS);
+    this.bump();
+    return pass;
+  }
+
+  getMatchPass(fixtureId: string, wallet: string): MatchPass | null {
+    return this.matchPasses.get(`${fixtureId}:${wallet}`) ?? null;
+  }
+
+  // ── squads ─────────────────────────────────────────────────────────────
+  createSquad(name: string, captain: string, basket: string[]): Squad {
+    if (!name.trim()) throw new Error("Squad needs a name");
+    if (basket.length < 1) throw new Error("Pick at least one market for the basket");
+    for (const id of basket) {
+      if (!this.markets.has(id)) throw new Error(`Unknown market ${id}`);
+    }
+    const squadId = `squad-${captain.slice(0, 6)}-${nowSec()}`;
+    const squad: Squad = {
+      squadId,
+      name: name.trim().slice(0, 40),
+      captain,
+      members: [captain],
+      vaultBalance: 0,
+      basket,
+      createdAt: nowSec(),
+    };
+    this.squads.set(squadId, squad);
+    this.addXp(captain, XP.SQUAD_JOIN);
+    this.bump();
+    return squad;
+  }
+
+  joinSquad(squadId: string, wallet: string, depositWhole: number): Squad {
+    const s = this.squads.get(squadId);
+    if (!s) throw new Error("Squad not found");
+    if (s.members.length >= 20) throw new Error("Squad is full (20 max)");
+    if (!s.members.includes(wallet)) s.members.push(wallet);
+    if (depositWhole > 0) {
+      const amt = Math.round(depositWhole * USDC_UNIT);
+      const acct = this.ensureWallet(wallet);
+      if (acct.balance < amt) throw new Error("Insufficient mock-USDC balance");
+      acct.balance -= amt;
+      s.vaultBalance += amt;
+    }
+    this.addXp(wallet, XP.SQUAD_JOIN);
+    this.bump();
+    return s;
+  }
+
+  listSquads(): Squad[] {
+    return [...this.squads.values()].sort((a, b) => b.vaultBalance - a.vaultBalance);
+  }
+
+  // ── macro settlement (demo oracle) ─────────────────────────────────────
+  settleMacro(marketId: string, winningOutcome: string, settlerWallet?: string): SettleOutcome {
+    const m = this.markets.get(marketId);
+    if (!m || m.kind !== "macro") return { ok: false, error: "Not a macro market", status: "open" };
+    if (m.status === "settled") {
+      return { ok: true, receipt: m.settlementReceiptId ? this.receipts.get(m.settlementReceiptId) : undefined, status: "settled" };
+    }
+    if (!m.outcomes.some((o) => o.id === winningOutcome)) {
+      return { ok: false, error: "Unknown outcome", status: m.status };
+    }
+    for (const p of this.positionsForMarket(marketId)) {
+      if (p.outcome === winningOutcome) {
+        p.claimStatus = "won";
+        p.payout = Math.round(p.shares * USDC_UNIT);
+      } else {
+        p.claimStatus = "lost";
+        p.payout = 0;
+      }
+    }
+    m.status = "settled";
+    m.winningOutcome = winningOutcome;
+    if (settlerWallet) this.lastSettler.set(marketId, settlerWallet);
+    this.bump();
+    return { ok: true, status: "settled" };
+  }
+
+  listMacroMarkets(): Market[] {
+    return [...this.markets.values()].filter((m) => m.kind === "macro");
+  }
+
+  // ── tip the keeper ─────────────────────────────────────────────────────
+  tipKeeper(fromWallet: string, marketId: string, amountWhole: number): KeeperTip {
+    const toWallet = this.lastSettler.get(marketId);
+    if (!toWallet) throw new Error("No settler recorded for this market yet");
+    if (toWallet === fromWallet) throw new Error("Cannot tip yourself");
+    const amt = Math.round(amountWhole * USDC_UNIT);
+    if (amt <= 0) throw new Error("Tip must be positive");
+    const from = this.ensureWallet(fromWallet);
+    if (from.balance < amt) throw new Error("Insufficient mock-USDC balance");
+    from.balance -= amt;
+    this.ensureWallet(toWallet).balance += amt;
+    const tip: KeeperTip = {
+      tipId: `tip-${nowSec()}`,
+      fromWallet,
+      toWallet,
+      marketId,
+      amount: amt,
+      createdAt: nowSec(),
+      tx: fakeSig(`tip:${marketId}:${fromWallet}`),
+    };
+    this.keeperTips.unshift(tip);
+    this.addXp(fromWallet, XP.TIP_KEEPER);
+    this.bump();
+    return tip;
+  }
+
+  sentimentForFixture(fixtureId: string, limit = 20): SentimentEvent[] {
+    return this.sentiment.filter((s) => s.fixtureId === fixtureId).slice(0, limit);
+  }
+
+  recentSentiment(limit = 30): SentimentEvent[] {
+    return this.sentiment.slice(0, limit);
   }
 
   // ── replay engine (historical / admin) ─────────────────────────────────
@@ -870,6 +1480,10 @@ class Store {
   private applyEvent(fixtureId: string, ev: ReplayEvent) {
     const f = this.fixtures.get(fixtureId);
     if (!f) return;
+    if (!f.firstScorer && f.score.home === 0 && f.score.away === 0) {
+      if (ev.score.home > 0 && ev.score.away === 0) f.firstScorer = "home";
+      else if (ev.score.away > 0 && ev.score.home === 0) f.firstScorer = "away";
+    }
     f.minute = ev.minute;
     f.gameState = ev.gameState;
     f.gameStateLabel = gameStateLabel(ev.gameState);
@@ -954,6 +1568,7 @@ class Store {
     f.yellowCards = { home: 0, away: 0 };
     f.redCards = { home: 0, away: 0 };
     f.lastSeq = 0;
+    f.firstScorer = undefined;
     f.status = "open";
     this.lastProcessedSeq.delete(fixtureId); // so a replay re-run re-mints micros
     this.recentEvents.delete(fixtureId);
@@ -1006,6 +1621,13 @@ class Store {
       this.receipts.clear();
       this.accounts.clear();
       this.settleErrors.clear();
+      this.profiles.clear();
+      this.parlays.clear();
+      this.sentiment = [];
+      this.matchPasses.clear();
+      this.squads.clear();
+      this.keeperTips = [];
+      this.lastSettler.clear();
       this.lastProcessedSeq.clear();
       this.recentEvents.clear();
       this.liveLoading = true;

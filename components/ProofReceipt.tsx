@@ -1,10 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import clsx from "clsx";
-import { Mono } from "./ui";
+import { Mono, Spinner } from "./ui";
 import { formatUsdc, shortHash } from "@/lib/format";
 import { statKeyLabel } from "@/lib/stats";
+import { verifyValidationInBrowser, type BrowserVerification } from "@/lib/merkleBrowser";
+import { ShareableProofCard } from "./ShareableProofCard";
+import { useWallet } from "./WalletProvider";
+import { postJson } from "./useApiData";
 import type { MerkleNode } from "@/lib/types";
 import type { ReceiptDTO } from "@/lib/dto";
 
@@ -26,6 +31,29 @@ const VALIDATION_TONE: Record<string, string> = {
 export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
   const v = receipt.verification;
   const created = new Date(receipt.createdAt * 1000).toUTCString();
+  const { wallet, connect, connected } = useWallet();
+  const [tipAmt, setTipAmt] = useState(5);
+  const [tipMsg, setTipMsg] = useState<string | null>(null);
+  const [tipBusy, setTipBusy] = useState(false);
+
+  async function tip() {
+    if (!wallet) return connect();
+    setTipBusy(true);
+    setTipMsg(null);
+    try {
+      const r = await postJson<{ tip: { amountWhole: number; toWallet: string } }>("/api/social", {
+        action: "tip",
+        wallet,
+        marketId: receipt.marketId,
+        amount: tipAmt,
+      });
+      setTipMsg(`Tipped ${r.tip.amountWhole} mUSDC to keeper ${r.tip.toWallet.slice(0, 6)}…`);
+    } catch (e: any) {
+      setTipMsg(e?.message ?? "Tip failed — settle with your wallet first so a keeper is recorded");
+    } finally {
+      setTipBusy(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -57,6 +85,9 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           </div>
         </div>
       </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
+        <div className="space-y-4">
 
       {/* Rule & final stats */}
       <Section title="Market rule & final stats">
@@ -153,6 +184,7 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           </div>
         )}
 
+        <BrowserVerify receipt={receipt} />
         <ProofPaths validation={receipt.validation} />
       </Section>
 
@@ -180,6 +212,39 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
 
       <div className="px-1 text-[11px] text-chalk/30">
         Receipt <Mono>{receipt.receiptId}</Mono> · {created} · app v{receipt.appVersion}
+      </div>
+        </div>
+
+        <aside className="space-y-4">
+          <ShareableProofCard receipt={receipt} />
+          <div className="card p-4">
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">
+              Tip the keeper
+            </h3>
+            <p className="text-xs text-muted">
+              Solana culture: tip the wallet that fetched the TxLINE proof and settled this market.
+            </p>
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                value={tipAmt}
+                onChange={(e) => setTipAmt(Number(e.target.value))}
+                className="w-16 rounded-lg border border-white/10 bg-pitch-800 px-2 py-1.5 text-sm"
+              />
+              {connected ? (
+                <button className="btn-primary flex-1 text-xs" onClick={tip} disabled={tipBusy}>
+                  {tipBusy ? <Spinner /> : `Tip $${tipAmt}`}
+                </button>
+              ) : (
+                <button className="btn-primary flex-1 text-xs" onClick={connect}>
+                  Connect
+                </button>
+              )}
+            </div>
+            {tipMsg && <p className="mt-2 text-xs text-grass-300">{tipMsg}</p>}
+          </div>
+        </aside>
       </div>
     </div>
   );
@@ -237,6 +302,68 @@ function ProofStage({ ok, title, detail }: { ok: boolean; title: string; detail:
         <Mono className="text-chalk/50">{detail}</Mono>
       </div>
     </div>
+  );
+}
+
+/** Re-run the whole three-stage Merkle fold locally (WebCrypto) — the receipt
+ *  can be checked without trusting this server at all. */
+function BrowserVerify({ receipt }: { receipt: ReceiptDTO }) {
+  const [res, setRes] = useState<BrowserVerification | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function run() {
+    setBusy(true);
+    try {
+      setRes(await verifyValidationInBrowser(receipt.validation, receipt.merkleRoot));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 rounded-xl border border-white/10 bg-pitch-900/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-medium">Don't trust us — re-verify in your browser</div>
+          <p className="text-xs text-chalk/50">
+            Recomputes every Merkle fold locally with WebCrypto. Or inspect it in the{" "}
+            <Link href="/verify" className="text-grass-400 hover:underline">Proof Lab</Link>.
+          </p>
+        </div>
+        <button className="btn-ghost" onClick={run} disabled={busy}>
+          {busy ? <Spinner /> : res ? "Re-verify" : "Verify locally"}
+        </button>
+      </div>
+      {res && (
+        <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+          <VerifyChip ok={res.stage1StatToEvent} label="stat → event root" />
+          {res.stage1Stat2ToEvent !== null && <VerifyChip ok={res.stage1Stat2ToEvent} label="stat2 → event root" />}
+          <VerifyChip ok={res.stage2EventToSubtree} label="event → sub-tree" />
+          <VerifyChip ok={res.stage3SummaryToRoot} label="summary → batch root" />
+        </div>
+      )}
+      {res && !res.ok && receipt.proofSource === "live" && (
+        <p className="mt-2 text-[11px] text-chalk/40">
+          Live TxLINE proofs use TxLINE's internal leaf hashing — the authoritative check is the
+          on-chain <span className="mono">validateStat</span> against the anchored daily root.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function VerifyChip({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span
+      className={clsx(
+        "chip border",
+        ok
+          ? "border-grass-500/30 bg-grass-500/10 text-grass-300"
+          : "border-red-500/30 bg-red-500/10 text-red-300",
+      )}
+    >
+      {ok ? "✓" : "✗"} {label}
+    </span>
   );
 }
 

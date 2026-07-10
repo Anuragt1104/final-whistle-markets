@@ -2,11 +2,14 @@
 // shapes declared in lib/dto.ts.
 
 import { getConfig, APP_VERSION, USDC_UNIT } from "./config";
+import { maxSubsidy } from "./amm";
 import { verifyValidation } from "./merkle";
 import { readStat, statKeyLabel } from "./stats";
 import type { Store } from "./store";
 import type { Fixture, Market, Position, SettlementReceipt } from "./types";
 import type {
+  AnalyticsDTO,
+  AnalyticsMarketRowDTO,
   FixtureDTO,
   KeeperItemDTO,
   MarketDTO,
@@ -18,6 +21,7 @@ import type {
 } from "./dto";
 
 function outcomeLabel(market: Market | undefined, outcomeId: string): string {
+  if (outcomeId === "void") return "Void — stakes refunded";
   return market?.outcomes.find((o) => o.id === outcomeId)?.label ?? outcomeId;
 }
 
@@ -42,6 +46,7 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     tradable: store.isTradable(m),
     winningOutcome: m.winningOutcome,
     kind: m.kind,
+    creator: m.creator,
     microQuestion: m.micro?.question,
     deadlineClockSec: m.micro?.deadlineClockSec,
     openedClockSec: m.micro?.openedClockSec,
@@ -188,6 +193,97 @@ export function receiptDTO(store: Store, r: SettlementReceipt): ReceiptDTO {
     awayTeam: f?.awayTeam ?? "Away",
     verification,
   };
+}
+
+// ── Analytics dashboard ──────────────────────────────────────────────────────
+
+function analyticsRow(store: Store, m: Market, f: Fixture): AnalyticsMarketRowDTO {
+  const prices = store.impliedFor(m);
+  const primary = m.outcomes[0]?.id ?? "yes";
+  const series = m.priceHistory.map((h) => h.p[primary] ?? 0);
+  const first = m.priceHistory[0]?.p?.[primary] ?? prices[primary] ?? 0;
+  return {
+    marketId: m.marketId,
+    fixtureId: m.fixtureId,
+    matchName: `${f.homeTeam} vs ${f.awayTeam}`,
+    category: store.fixtureCategory(f),
+    title: m.title,
+    kind: m.kind,
+    template: m.template,
+    status: m.status,
+    volume: m.volume,
+    b: m.b,
+    maxSubsidy: maxSubsidy(m.b, Math.max(2, m.outcomes.length)),
+    outcomes: m.outcomes,
+    prices,
+    primaryOutcome: primary,
+    primarySeries: series,
+    change: (prices[primary] ?? 0) - first,
+    kickoffTime: f.kickoffTime,
+  };
+}
+
+export function analyticsDTO(store: Store): AnalyticsDTO {
+  const fixtures = store.listFixtures();
+  const fixtureById = new Map(fixtures.map((f) => [f.fixtureId, f]));
+  const markets = store.listMarkets().filter((m) => fixtureById.has(m.fixtureId));
+
+  const rows = markets.map((m) => analyticsRow(store, m, fixtureById.get(m.fixtureId)!));
+
+  const unsettled = rows.filter((r) => r.status !== "settled");
+  const totals = {
+    volume: rows.reduce((a, r) => a + r.volume, 0),
+    markets: rows.length,
+    fixtures: fixtures.length,
+    liveFixtures: fixtures.filter((f) => store.fixtureCategory(f) === "live").length,
+    openMoments: markets.filter((m) => m.kind === "micro" && store.isTradable(m)).length,
+    customProps: markets.filter((m) => m.kind === "custom").length,
+    settled: rows.filter((r) => r.status === "settled").length,
+    receipts: store.listReceipts().length,
+    liquiditySubsidy: unsettled.reduce((a, r) => a + r.maxSubsidy, 0),
+  };
+
+  // Biggest odds shifts among markets still trading (needs real history depth).
+  const movers = rows
+    .filter((r) => r.status !== "settled" && r.primarySeries.length >= 2)
+    .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))
+    .slice(0, 8);
+
+  const volumeLeaders = rows
+    .slice()
+    .sort((a, b) => b.volume - a.volume)
+    .slice(0, 8);
+
+  // Implied-probability board from each fixture's match_result AMM.
+  const board = fixtures
+    .map((f) => {
+      const mr = store.marketsForFixture(f.fixtureId).find((m) => m.template === "match_result");
+      if (!mr) return null;
+      const p = store.impliedFor(mr);
+      return {
+        fixtureId: f.fixtureId,
+        matchName: `${f.homeTeam} vs ${f.awayTeam}`,
+        homeTeam: f.homeTeam,
+        awayTeam: f.awayTeam,
+        category: store.fixtureCategory(f),
+        kickoffTime: f.kickoffTime,
+        minute: f.minute,
+        score: f.score,
+        home: p.home ?? 0,
+        draw: p.draw ?? 0,
+        away: p.away ?? 0,
+        volume: store.marketsForFixture(f.fixtureId).reduce((a, m) => a + m.volume, 0),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => {
+      const order: Record<string, number> = { live: 0, upcoming: 1, finished: 2 };
+      return order[a.category] !== order[b.category]
+        ? order[a.category] - order[b.category]
+        : a.kickoffTime - b.kickoffTime;
+    });
+
+  return { totals, movers, volumeLeaders, board };
 }
 
 export function sourceStatusDTO(store: Store): SourceStatusDTO {

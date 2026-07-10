@@ -12,8 +12,11 @@ import { MicroMarketCard } from "@/components/MicroMarketCard";
 import { MatchTimeline } from "@/components/MatchTimeline";
 import { Celebration } from "@/components/Celebration";
 import { ReplayControls } from "@/components/ReplayControls";
+import { ParlaySlip } from "@/components/ParlaySlip";
+import { SentimentTape } from "@/components/SentimentTape";
 import { Spinner } from "@/components/ui";
 import { countdown, formatUsdc, CATEGORY_TONE } from "@/lib/format";
+import { postJson } from "@/components/useApiData";
 import type { FixtureDTO, MarketDTO, PositionDTO, ReplayStateDTO } from "@/lib/dto";
 
 interface MatchResponse {
@@ -41,7 +44,27 @@ export default function MatchPage() {
   const { data: posData } = useApiData<{ positions: PositionDTO[]; balance: number }>(
     wallet ? `/api/positions?wallet=${wallet}` : null,
   );
+  const { data: eng } = useApiData<{
+    sentiment: { id: string; kind: string; label: string; amount: number; walletShort: string; ts: number }[];
+    matchPass: { chipsLeft: number } | null;
+    profile: { momentStreak: number; streakMultiplier: number } | null;
+  }>(`/api/engagement?fixtureId=${fixtureId}${wallet ? `&wallet=${wallet}` : ""}`);
+  const [passBusy, setPassBusy] = useState(false);
+  const [passMsg, setPassMsg] = useState<string | null>(null);
   const myPositions = (posData?.positions ?? []).filter((p) => p.fixtureId === fixtureId);
+
+  async function buyPass() {
+    if (!wallet) return;
+    setPassBusy(true);
+    try {
+      await postJson("/api/social", { action: "pass", fixtureId, wallet });
+      setPassMsg("Match Pass unlocked — $30 Moment chips");
+    } catch (e: any) {
+      setPassMsg(e?.message ?? "Pass failed");
+    } finally {
+      setPassBusy(false);
+    }
+  }
 
   if (error) {
     return (
@@ -130,10 +153,31 @@ export default function MatchPage() {
                 {openMoments} open — call it before it locks
               </span>
             )}
+            {eng?.profile && eng.profile.streakMultiplier > 1 && (
+              <span className="chip border border-grass-500/30 bg-grass-500/10 text-grass-300">
+                {eng.profile.streakMultiplier}× streak boost
+              </span>
+            )}
+            {eng?.matchPass ? (
+              <span className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300">
+                Pass · ${eng.matchPass.chipsLeft} chips left
+              </span>
+            ) : (
+              f.category !== "finished" && wallet && (
+                <button
+                  onClick={buyPass}
+                  disabled={passBusy}
+                  className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 hover:border-sky-400/50"
+                >
+                  {passBusy ? "…" : "Match Pass $25 → $30 Moment chips"}
+                </button>
+              )
+            )}
             <span className="text-xs text-muted">
               Opens on the play · locks the instant it resolves · no late calls, ever.
             </span>
           </div>
+          {passMsg && <p className="mb-2 text-xs text-grass-300">{passMsg}</p>}
           <div className="flex gap-3 overflow-x-auto pb-1">
             <AnimatePresence mode="popLayout">
               {micros.map((m) => (
@@ -151,14 +195,27 @@ export default function MatchPage() {
 
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <section>
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Match markets</h2>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Match markets</h2>
+            {f.category !== "finished" && (
+              <Link href="/props" className="text-xs text-sky-300 hover:underline">
+                + Write your own prop
+              </Link>
+            )}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
             {fixedMarkets.map((m) => (
               <MarketCard key={m.marketId} market={m} myPositions={myPositions.filter((p) => p.marketId === m.marketId)} />
             ))}
           </div>
+          {f.category !== "finished" && (
+            <div className="mt-4">
+              <ParlaySlip markets={data.markets} fixtureId={f.fixtureId} />
+            </div>
+          )}
         </section>
         <aside className="space-y-4">
+          <SentimentTape items={eng?.sentiment ?? []} />
           {started ? (
             <MatchTimeline events={data.timeline} />
           ) : (

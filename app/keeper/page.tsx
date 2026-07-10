@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useApiData, postJson } from "@/components/useApiData";
+import { useWallet } from "@/components/WalletProvider";
 import { StatusBadge, Spinner, Mono } from "@/components/ui";
 import type { KeeperItemDTO, SourceStatusDTO } from "@/lib/dto";
 
@@ -12,6 +13,7 @@ interface KeeperResponse {
 }
 
 export default function KeeperPage() {
+  const { wallet } = useWallet();
   const { data, loading } = useApiData<KeeperResponse>("/api/keeper");
   const [busy, setBusy] = useState<string | null>(null);
   const [errs, setErrs] = useState<Record<string, string>>({});
@@ -20,7 +22,7 @@ export default function KeeperPage() {
     setBusy(marketId);
     setErrs((e) => ({ ...e, [marketId]: "" }));
     try {
-      await postJson(`/api/markets/${marketId}/settle`, {});
+      await postJson(`/api/markets/${marketId}/settle`, wallet ? { wallet } : {});
     } catch (e: any) {
       setErrs((prev) => ({ ...prev, [marketId]: e?.message ?? "Settlement failed" }));
     } finally {
@@ -46,8 +48,12 @@ export default function KeeperPage() {
         </div>
         <p className="mt-1 max-w-2xl text-sm text-chalk/60">
           Permissionless settlement. Any keeper can fetch the TxLINE score proof for a final match
-          and settle its markets — no admin authority required. The settlement engine verifies the
-          proof, computes the outcome from the market predicate, and unlocks payouts.
+          and settle its markets — no admin authority required. Tip keepers from the proof receipt
+          after they settle (Solana culture). Settlement mode:{" "}
+          <span className="text-grass-300">
+            {data?.source.settlementMode === "on_chain" ? "on-chain validateStat CPI" : "off-chain verify → on-chain path ready"}
+          </span>
+          . Program <Mono>{data?.source.fwmProgramId?.slice(0, 8)}…</Mono>
         </p>
         {data?.source && (
           <div className="mt-3 flex flex-wrap gap-2 text-xs">

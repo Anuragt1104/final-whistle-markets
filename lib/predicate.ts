@@ -8,8 +8,16 @@
 //      deterministic — same inputs always produce the same outcome.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { BASE_KEY, PERIOD, readStat, statKey, statKeyLabel, type StatSource } from "./stats";
-import type { Comparison, MarketTemplate, Outcome, Predicate } from "./types";
+import {
+  BASE_KEY,
+  PERIOD,
+  readStat,
+  statKey,
+  statKeyLabel,
+  statToken,
+  type StatSource,
+} from "./stats";
+import type { Comparison, MarketTemplate, Outcome, Predicate, StatCombinator } from "./types";
 
 export interface MarketSpec {
   template: MarketTemplate;
@@ -196,12 +204,136 @@ export function buildMarketSpec(
         predicate,
       };
     }
+
+    case "first_to_score": {
+      const predicate: Predicate = {
+        type: template,
+        fixtureId: fid,
+        statRefs: [homeGoals, awayGoals],
+        combinator: "single",
+        comparison: ">",
+        threshold: 0,
+        period: "full_time",
+        winnerMapping: {
+          home: "first goal scored by the home side (feed order; proven when away_goals == 0)",
+          away: "first goal scored by the away side (feed order; proven when home_goals == 0)",
+          none: "full_time.home_goals == 0 AND full_time.away_goals == 0",
+        },
+        canonicalString: "first_goal(full_time.home_goals, full_time.away_goals)",
+      };
+      return {
+        template,
+        title: "First team to score",
+        ruleText:
+          `Which team scores the opening goal — ${fixture.homeTeam}, ${fixture.awayTeam}, or nobody? ` +
+          `Goal order comes from the TxLINE event stream; if both teams scored but the order was not observed, the market voids and stakes are refunded.`,
+        outcomes: [
+          { id: "home", label: `${fixture.homeTeam} first` },
+          { id: "away", label: `${fixture.awayTeam} first` },
+          { id: "none", label: "No goals" },
+        ],
+        predicate,
+      };
+    }
+
+    case "custom_prop":
+      throw new Error("custom_prop markets are built with buildCustomPropSpec()");
+    case "tournament_winner":
+    case "make_final":
+      throw new Error("Macro markets are built with createMacroMarkets()");
   }
+}
+
+// ── Custom props (user-authored parametric predicates) ──────────────────────
+
+export interface CustomPropParams {
+  /** Composite TxLINE stat key (period 0, base 1..8). */
+  statA: number;
+  /** Optional second stat, combined via `combinator`. */
+  statB?: number;
+  combinator: StatCombinator;
+  comparison: Comparison;
+  threshold: number;
+  /** Optional user title; auto-generated from the predicate if omitted. */
+  title?: string;
+}
+
+const VALID_BASE_KEYS = new Set<number>(Object.values(BASE_KEY));
+const VALID_COMPARISONS: Comparison[] = [">", ">=", "==", "<", "<="];
+
+/** Validate + normalize params; throws with a user-facing message on bad input. */
+export function validateCustomProp(params: CustomPropParams): void {
+  if (!VALID_BASE_KEYS.has(params.statA % 1000) || Math.floor(params.statA / 1000) !== 0) {
+    throw new Error("statA must be a full-match stat key (1..8)");
+  }
+  if (params.statB !== undefined) {
+    if (!VALID_BASE_KEYS.has(params.statB % 1000) || Math.floor(params.statB / 1000) !== 0) {
+      throw new Error("statB must be a full-match stat key (1..8)");
+    }
+    if (params.combinator !== "add" && params.combinator !== "subtract") {
+      throw new Error("Two-stat props need combinator 'add' or 'subtract'");
+    }
+  } else if (params.combinator !== "single") {
+    throw new Error("combinator must be 'single' when statB is omitted");
+  }
+  if (!VALID_COMPARISONS.includes(params.comparison)) {
+    throw new Error(`Unsupported comparison "${params.comparison}"`);
+  }
+  if (!Number.isFinite(params.threshold)) throw new Error("threshold must be a number");
+}
+
+/**
+ * Build a user-authored parametric prop / insurance market, e.g.
+ * "home_corners + away_corners > 10". Settles through the exact same
+ * proof-gated path as the standard slate.
+ */
+export function buildCustomPropSpec(fixture: FixtureLike, params: CustomPropParams): MarketSpec {
+  validateCustomProp(params);
+  const statRefs = params.statB !== undefined ? [params.statA, params.statB] : [params.statA];
+  const opToken = params.combinator === "add" ? "+" : "-";
+  const lhs =
+    params.statB !== undefined
+      ? `${statToken(params.statA)} ${opToken} ${statToken(params.statB)}`
+      : statToken(params.statA);
+  const canonicalString = `${lhs} ${params.comparison} ${params.threshold}`;
+  const negated: Record<Comparison, string> = {
+    ">": "<=",
+    ">=": "<",
+    "==": "!=",
+    "<": ">=",
+    "<=": ">",
+  };
+  const predicate: Predicate = {
+    type: "custom_prop",
+    fixtureId: fixture.fixtureId,
+    statRefs,
+    combinator: params.combinator,
+    comparison: params.comparison,
+    threshold: params.threshold,
+    period: "full_time",
+    winnerMapping: {
+      yes: canonicalString,
+      no: `${lhs} ${negated[params.comparison]} ${params.threshold}`,
+    },
+    canonicalString,
+  };
+  const humanLhs =
+    params.statB !== undefined
+      ? `${statKeyLabel(params.statA)} ${opToken} ${statKeyLabel(params.statB)}`
+      : statKeyLabel(params.statA);
+  return {
+    template: "custom_prop",
+    title: params.title?.trim() || `Prop: ${canonicalString}`,
+    ruleText: `Pays YES if ${humanLhs} ${params.comparison} ${params.threshold} at full time in ${fixture.homeTeam} vs ${fixture.awayTeam}. Settled from the TxLINE Merkle proof.`,
+    outcomes: YES_NO,
+    predicate,
+  };
 }
 
 // ── Resolution ────────────────────────────────────────────────────────────
 
 export interface ResolveResult {
+  /** Outcome id, or the special "void" (refund all stakes — order unprovable). */
   winningOutcome: string;
   /** Human-label -> value, recorded on the receipt. */
   finalStats: Record<string, number>;
@@ -210,6 +342,9 @@ export interface ResolveResult {
   rhs: number;
   combinedExpression: string;
 }
+
+/** Sentinel outcome: the market resolves as void and every stake is refunded. */
+export const VOID_OUTCOME = "void";
 
 /**
  * Resolve a predicate against final match stats. Deterministic and pure.
@@ -266,6 +401,49 @@ export function resolve(predicate: Predicate, src: StatSource): ResolveResult {
         combinedExpression: `${stat1} ${predicate.comparison} ${predicate.threshold}`,
       };
     }
+    case "first_to_score": {
+      const home = stat1;
+      const away = stat2!;
+      let winningOutcome: string;
+      if (home === 0 && away === 0) winningOutcome = "none";
+      else if (away === 0) winningOutcome = "home"; // provable from the final score alone
+      else if (home === 0) winningOutcome = "away";
+      else if (src.firstScorer === "home" || src.firstScorer === "away") {
+        winningOutcome = src.firstScorer; // order observed on the event stream
+      } else {
+        winningOutcome = VOID_OUTCOME; // both scored, order never observed — refund
+      }
+      return {
+        winningOutcome,
+        finalStats,
+        lhs: home,
+        rhs: away,
+        combinedExpression: `first_goal(home ${home}, away ${away})${src.firstScorer ? ` · feed order: ${src.firstScorer}` : ""}`,
+      };
+    }
+    case "custom_prop": {
+      const combined =
+        predicate.combinator === "add"
+          ? stat1 + stat2!
+          : predicate.combinator === "subtract"
+            ? stat1 - stat2!
+            : stat1;
+      const hit = cmp(combined, predicate.comparison, predicate.threshold);
+      const expr =
+        predicate.combinator === "single"
+          ? `${combined}`
+          : `${stat1} ${predicate.combinator === "add" ? "+" : "-"} ${stat2} = ${combined}`;
+      return {
+        winningOutcome: hit ? "yes" : "no",
+        finalStats,
+        lhs: combined,
+        rhs: predicate.threshold,
+        combinedExpression: `${expr} ${predicate.comparison} ${predicate.threshold}`,
+      };
+    }
+    case "tournament_winner":
+    case "make_final":
+      throw new Error("Macro markets settle via settleMacro(), not resolve()");
   }
 }
 
@@ -277,5 +455,9 @@ export function isSupportedTemplate(t: string): t is MarketTemplate {
     "team_total_goals",
     "both_teams_to_score",
     "corners_over",
+    "first_to_score",
+    "custom_prop",
+    "tournament_winner",
+    "make_final",
   ].includes(t);
 }

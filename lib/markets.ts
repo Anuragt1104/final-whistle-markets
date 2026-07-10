@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
 import { USDC_UNIT } from "./config";
 import { prices as ammPrices } from "./amm";
-import { buildMarketSpec, type BuildOptions } from "./predicate";
+import { buildCustomPropSpec, buildMarketSpec, type BuildOptions, type CustomPropParams } from "./predicate";
 import type { TriggerRule } from "./liveEngine";
 import type { Fixture, Market, MarketTemplate, MatchEvent, PricePoint } from "./types";
 
@@ -81,6 +81,16 @@ const SLATE: TemplateConfig[] = [
     targets: (r) => {
       const yes = 0.44 + r() * 0.16;
       return [yes, 1 - yes];
+    },
+  },
+  {
+    template: "first_to_score",
+    b: 220,
+    targets: (r) => {
+      const home = 0.4 + r() * 0.18; // 0.40..0.58
+      const away = 0.28 + r() * 0.16; // 0.28..0.44
+      const none = Math.max(0.06, 1 - home - away);
+      return normalize([home, away, none]);
     },
   },
 ];
@@ -172,6 +182,48 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
   }
 
   return { markets };
+}
+
+/**
+ * Mint a user-authored parametric prop / insurance market. Starts at 50/50
+ * (the author immediately trades it to their conviction), zero synthetic
+ * volume, and settles through the same proof-gated path as the fixed slate.
+ */
+export function createCustomPropMarket(
+  fixture: Fixture,
+  params: CustomPropParams,
+  creator: string,
+  createdAt: number,
+): Market {
+  const spec = buildCustomPropSpec(fixture, params);
+  const hash = createHash("sha256")
+    .update(`${fixture.fixtureId}|${spec.predicate.canonicalString}|${creator}`)
+    .digest("hex")
+    .slice(0, 8);
+  const marketId = `custom-${fixture.fixtureId}-${hash}`;
+  const b = 120;
+  const target = [0.5, 0.5];
+  const qArr = qFromPrices(target, b);
+  const pNow = ammPrices(qArr, b);
+  return {
+    marketId,
+    fixtureId: fixture.fixtureId,
+    template: "custom_prop",
+    title: spec.title,
+    ruleText: spec.ruleText,
+    outcomes: spec.outcomes,
+    predicate: spec.predicate,
+    lockTime: fixture.kickoffTime,
+    status: "open",
+    kind: "custom",
+    creator,
+    q: { yes: qArr[0], no: qArr[1] },
+    b,
+    volume: 0,
+    priceHistory: [{ t: createdAt, p: { yes: pNow[0], no: pNow[1] } }],
+    escrowAddress: deriveEscrowAddress(marketId),
+    createdAt,
+  };
 }
 
 /**

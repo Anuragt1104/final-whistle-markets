@@ -24,8 +24,10 @@ export interface MarketSummaryDTO {
   change: Record<string, number>; // outcome id -> price delta since history start
   tradable: boolean;
   winningOutcome?: string;
-  // Live micro-market fields (undefined for the fixed slate).
-  kind?: "fixed" | "micro";
+  // "fixed" = standard slate, "micro" = live moment, "custom" = user prop, "macro" = tournament.
+  kind?: "fixed" | "micro" | "custom" | "macro";
+  /** Wallet that authored a custom prop market. */
+  creator?: string;
   microQuestion?: string;
   deadlineClockSec?: number;
   openedClockSec?: number;
@@ -134,6 +136,60 @@ export interface ReceiptDTO extends SettlementReceipt {
   homeTeam: string;
   awayTeam: string;
   verification: VerificationDTO;
+}
+
+// ── Analytics (market viewer dashboard) ─────────────────────────────────────
+
+export interface AnalyticsMarketRowDTO {
+  marketId: string;
+  fixtureId: string;
+  matchName: string;
+  category: FixtureCategory;
+  title: string;
+  kind?: "fixed" | "micro" | "custom" | "macro";
+  template?: MarketTemplate;
+  status: MarketStatus;
+  volume: number; // base units
+  b: number; // LMSR liquidity parameter
+  maxSubsidy: number; // b·ln(N) — worst-case maker loss (escrow seed), whole mUSDC
+  outcomes: Outcome[];
+  prices: Record<string, number>;
+  primaryOutcome: string;
+  primarySeries: number[]; // sparkline of the primary outcome price
+  change: number; // primary outcome price delta since history start
+  kickoffTime: number;
+}
+
+export interface AnalyticsBoardRowDTO {
+  fixtureId: string;
+  matchName: string;
+  homeTeam: string;
+  awayTeam: string;
+  category: FixtureCategory;
+  kickoffTime: number;
+  minute: number;
+  score: { home: number; away: number };
+  home: number; // implied probabilities from the match_result AMM
+  draw: number;
+  away: number;
+  volume: number; // fixture total, base units
+}
+
+export interface AnalyticsDTO {
+  totals: {
+    volume: number; // base units, all markets
+    markets: number;
+    fixtures: number;
+    liveFixtures: number;
+    openMoments: number;
+    customProps: number;
+    settled: number;
+    receipts: number;
+    liquiditySubsidy: number; // Σ b·ln(N) across unsettled markets, whole mUSDC
+  };
+  movers: AnalyticsMarketRowDTO[];
+  volumeLeaders: AnalyticsMarketRowDTO[];
+  board: AnalyticsBoardRowDTO[];
 }
 
 export interface ReplayStateDTO {

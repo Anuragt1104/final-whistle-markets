@@ -86,6 +86,29 @@ export interface StatSource {
   corners: { home: number; away: number };
   yellowCards: { home: number; away: number };
   redCards: { home: number; away: number };
+  /** Which side scored first (from the event stream); undefined if unknown. */
+  firstScorer?: "home" | "away";
+}
+
+/** Canonical predicate token for a composite stat key, e.g. "full_time.home_corners". */
+export function statToken(key: number): string {
+  const { period, base } = decodeStatKey(key);
+  const baseToken: Record<number, string> = {
+    [BASE_KEY.P1_GOALS]: "home_goals",
+    [BASE_KEY.P2_GOALS]: "away_goals",
+    [BASE_KEY.P1_YELLOW]: "home_yellow_cards",
+    [BASE_KEY.P2_YELLOW]: "away_yellow_cards",
+    [BASE_KEY.P1_RED]: "home_red_cards",
+    [BASE_KEY.P2_RED]: "away_red_cards",
+    [BASE_KEY.P1_CORNERS]: "home_corners",
+    [BASE_KEY.P2_CORNERS]: "away_corners",
+  };
+  const periodToken: Record<number, string> = {
+    [PERIOD.FULL_MATCH]: "full_time",
+    [PERIOD.H1]: "first_half",
+    [PERIOD.H2]: "second_half",
+  };
+  return `${periodToken[period] ?? `period${period}`}.${baseToken[base] ?? `stat${base}`}`;
 }
 
 /** Resolve the integer value of a composite stat key from normalized state. */

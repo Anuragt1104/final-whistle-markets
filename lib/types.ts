@@ -31,7 +31,11 @@ export type MarketTemplate =
   | "total_goals_over"
   | "team_total_goals"
   | "both_teams_to_score"
-  | "corners_over";
+  | "corners_over"
+  | "first_to_score"
+  | "custom_prop"
+  | "tournament_winner"
+  | "make_final";
 
 /**
  * A canonical, deterministic settlement rule.
@@ -82,6 +86,12 @@ export interface Fixture {
   redCards: { home: number; away: number };
   // Latest TxLINE score-event sequence number observed for this fixture.
   lastSeq: number;
+  /**
+   * Which side scored first, tracked from the live event/replay stream.
+   * undefined = no goal seen yet OR order not observable (snapshot-only load
+   * where both teams scored) — first_to_score voids in the latter case.
+   */
+  firstScorer?: "home" | "away";
 }
 
 export interface PricePoint {
@@ -139,9 +149,77 @@ export interface Market {
   settlementReceiptId?: string;
   winningOutcome?: string;
   createdAt: number;
-  // Live micro-markets (event-triggered, ephemeral). "fixed" = the standard slate.
-  kind?: "fixed" | "micro";
+  // "fixed" = standard slate, "micro" = live moment, "custom" = user prop, "macro" = tournament.
+  kind?: "fixed" | "micro" | "custom" | "macro";
   micro?: MicroMarketMeta;
+  /** Wallet that authored a custom prop / insurance policy market. */
+  creator?: string;
+}
+
+/** Same-game parlay: product of independent LMSR legs, settles when all legs settle. */
+export interface ParlayLeg {
+  marketId: string;
+  outcome: string;
+  label: string;
+  entryPrice: number; // implied at placement [0,1]
+}
+
+export type ParlayStatus = "open" | "won" | "lost" | "claimed" | "void";
+
+export interface Parlay {
+  parlayId: string;
+  wallet: string;
+  fixtureId: string;
+  legs: ParlayLeg[];
+  stake: number; // base units
+  combinedPrice: number; // product of entry prices
+  potentialPayout: number; // stake / combinedPrice (capped)
+  status: ParlayStatus;
+  createdAt: number;
+  settledAt?: number;
+  claimTx?: string;
+}
+
+/** Anonymized live call tape entry (sentiment as product). */
+export interface SentimentEvent {
+  id: string;
+  fixtureId: string;
+  marketId: string;
+  kind: "micro" | "meso" | "parlay" | "macro";
+  outcome: string;
+  label: string;
+  amount: number; // whole mUSDC
+  walletShort: string;
+  ts: number;
+}
+
+export interface MatchPass {
+  fixtureId: string;
+  wallet: string;
+  /** Free Moment chips remaining (whole mUSDC). */
+  chipsLeft: number;
+  purchasedAt: number;
+}
+
+export interface Squad {
+  squadId: string;
+  name: string;
+  captain: string;
+  members: string[];
+  vaultBalance: number; // base units pooled
+  /** Curated marketIds the vault is allocated across (equal weight). */
+  basket: string[];
+  createdAt: number;
+}
+
+export interface KeeperTip {
+  tipId: string;
+  fromWallet: string;
+  toWallet: string;
+  marketId: string;
+  amount: number; // base units
+  createdAt: number;
+  tx: string;
 }
 
 export type ClaimStatus = "open" | "won" | "lost" | "claimed";

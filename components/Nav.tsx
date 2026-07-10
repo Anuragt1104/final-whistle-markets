@@ -12,9 +12,15 @@ import type { SourceStatusDTO, PortfolioDTO } from "@/lib/dto";
 
 const LINKS = [
   { href: "/", label: "Markets" },
+  { href: "/season", label: "Season" },
+  { href: "/whistleboard", label: "Board" },
+  { href: "/analytics", label: "Analytics" },
+  { href: "/props", label: "Props" },
+  { href: "/squads", label: "Squads" },
   { href: "/portfolio", label: "Portfolio" },
   { href: "/keeper", label: "Keeper" },
   { href: "/receipts", label: "Proofs" },
+  { href: "/verify", label: "Verify" },
 ];
 
 export function Nav() {
@@ -60,9 +66,14 @@ export function Nav() {
             </span>
           )}
           {wallet && pf?.portfolio && (
-            <Link href="/portfolio" className="chip border border-grass-500/20 bg-grass-500/10 text-grass-300">
-              {formatUsdc(pf.portfolio.balance)} mUSDC
-            </Link>
+            <>
+              <Link href="/whistleboard" className="chip hidden border border-board-500/25 bg-board-500/10 text-board-400 sm:inline-flex">
+                Board
+              </Link>
+              <Link href="/portfolio" className="chip border border-grass-500/20 bg-grass-500/10 text-grass-300">
+                {formatUsdc(pf.portfolio.balance)} mUSDC
+              </Link>
+            </>
           )}
           <WalletButton />
         </div>
