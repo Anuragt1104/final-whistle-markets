@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import clsx from "clsx";
 import { useApiData } from "@/components/useApiData";
 import { useWallet } from "@/components/WalletProvider";
@@ -12,16 +12,26 @@ import { MicroMarketCard } from "@/components/MicroMarketCard";
 import { MatchTimeline } from "@/components/MatchTimeline";
 import { Celebration } from "@/components/Celebration";
 import { ReplayControls } from "@/components/ReplayControls";
-import { ParlaySlip } from "@/components/ParlaySlip";
-import { SentimentTape } from "@/components/SentimentTape";
+import { MarketGraph } from "@/components/MarketGraph";
+import { VolatilityTape } from "@/components/VolatilityTape";
 import { Spinner } from "@/components/ui";
 import { countdown, formatUsdc, CATEGORY_TONE } from "@/lib/format";
-import { postJson } from "@/components/useApiData";
 import type { FixtureDTO, MarketDTO, PositionDTO, ReplayStateDTO } from "@/lib/dto";
 
 interface MatchResponse {
   fixture: FixtureDTO;
   markets: MarketDTO[];
+  priceJumps?: {
+    id: string;
+    marketId: string;
+    marketTitle: string;
+    outcome: string;
+    from: number;
+    to: number;
+    eventLabel: string;
+    minute: number;
+    ts: number;
+  }[];
   timeline: { seq: number; minute: number; label: string; gameState: number; score: { home: number; away: number } }[];
   hasReplay: boolean;
   replay: ReplayStateDTO;
@@ -31,12 +41,15 @@ export default function MatchPage() {
   const { fixtureId } = useParams<{ fixtureId: string }>();
   const { wallet } = useWallet();
   const [admin, setAdmin] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  // Admin/historical replay is opt-in (?admin=1) — hidden from the main product.
   useEffect(() => {
-    const on = new URLSearchParams(window.location.search).get("admin") === "1"
-      || localStorage.getItem("fwm.admin") === "1";
-    if (new URLSearchParams(window.location.search).get("admin") === "1") localStorage.setItem("fwm.admin", "1");
+    const on =
+      new URLSearchParams(window.location.search).get("admin") === "1" ||
+      localStorage.getItem("fwm.admin") === "1";
+    if (new URLSearchParams(window.location.search).get("admin") === "1") {
+      localStorage.setItem("fwm.admin", "1");
+    }
     setAdmin(on);
   }, []);
 
@@ -44,44 +57,37 @@ export default function MatchPage() {
   const { data: posData } = useApiData<{ positions: PositionDTO[]; balance: number }>(
     wallet ? `/api/positions?wallet=${wallet}` : null,
   );
-  const { data: eng } = useApiData<{
-    sentiment: { id: string; kind: string; label: string; amount: number; walletShort: string; ts: number }[];
-    matchPass: { chipsLeft: number } | null;
-    profile: { momentStreak: number; streakMultiplier: number } | null;
-  }>(`/api/engagement?fixtureId=${fixtureId}${wallet ? `&wallet=${wallet}` : ""}`);
-  const [passBusy, setPassBusy] = useState(false);
-  const [passMsg, setPassMsg] = useState<string | null>(null);
   const myPositions = (posData?.positions ?? []).filter((p) => p.fixtureId === fixtureId);
 
-  async function buyPass() {
-    if (!wallet) return;
-    setPassBusy(true);
-    try {
-      await postJson("/api/social", { action: "pass", fixtureId, wallet });
-      setPassMsg("Match Pass unlocked — $30 Moment chips");
-    } catch (e: any) {
-      setPassMsg(e?.message ?? "Pass failed");
-    } finally {
-      setPassBusy(false);
-    }
-  }
+  const openPnl = useMemo(() => {
+    return myPositions
+      .filter((p) => p.claimStatus === "open")
+      .reduce((a, p) => a + p.pnl, 0);
+  }, [myPositions]);
 
   if (error) {
     return (
       <div className="card border-hot-400/20 bg-hot-400/5 p-6 text-sm text-hot-300">
-        {error} — <Link href="/" className="underline">back to matches</Link>
+        {error} —{" "}
+        <Link href="/" className="underline">
+          back to markets
+        </Link>
       </div>
     );
   }
   if (!data) {
-    return <div className="flex items-center gap-2 text-muted"><Spinner /> Loading match…</div>;
+    return (
+      <div className="flex items-center gap-2 text-muted">
+        <Spinner /> Loading exchange…
+      </div>
+    );
   }
 
   const f = data.fixture;
   const started = f.gameState >= 2;
   const micros = data.markets.filter((m) => m.kind === "micro");
-  const fixedMarkets = data.markets.filter((m) => m.kind !== "micro");
-  const openMoments = micros.filter((m) => m.tradable).length;
+  const selected = data.markets.find((m) => m.marketId === selectedId) ?? null;
+  const openNodes = data.markets.filter((m) => m.tradable).length;
 
   return (
     <div className="space-y-5">
@@ -91,23 +97,44 @@ export default function MatchPage() {
         score={f.score}
         openMomentTitles={micros.filter((m) => m.tradable).map((m) => m.title)}
       />
-      <div className="flex items-center justify-between">
-        <Link href="/" className="text-sm text-muted hover:text-chalk">← All matches</Link>
-        {wallet && posData && (
-          <span className="chip border border-white/10 bg-white/5 text-muted">
-            Balance <span className="font-semibold text-chalk">{formatUsdc(posData.balance)} mUSDC</span>
-          </span>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link href="/" className="text-sm text-muted hover:text-chalk">
+          ← All markets
+        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {wallet && posData && (
+            <>
+              <span className="chip border border-white/10 bg-white/5 text-muted">
+                Cash <span className="font-semibold text-chalk">{formatUsdc(posData.balance)} mUSDC</span>
+              </span>
+              <span
+                className={clsx(
+                  "chip border border-white/10 bg-white/5",
+                  openPnl >= 0 ? "text-grass-300" : "text-hot-300",
+                )}
+              >
+                Unrealized{" "}
+                <span className="font-semibold">
+                  {openPnl >= 0 ? "+" : ""}
+                  {formatUsdc(openPnl)}
+                </span>
+              </span>
+            </>
+          )}
+        </div>
       </div>
 
-      {/* broadcast score header */}
       <section className="card overflow-hidden">
         <div className="bg-gradient-to-br from-night-700/50 to-transparent p-5">
           <div className="flex items-center justify-between">
             <span className="label">{f.competition}</span>
             <span className={clsx("chip", CATEGORY_TONE[f.category])}>
               {f.category === "live" && <span className="live-dot h-1.5 w-1.5 rounded-full bg-hot-400" />}
-              {f.category === "live" ? `LIVE ${f.minute}'` : f.category === "finished" ? "FULL TIME" : "UPCOMING"}
+              {f.category === "live"
+                ? `LIVE ${f.minute}'`
+                : f.category === "finished"
+                  ? "FULL TIME"
+                  : "UPCOMING"}
             </span>
           </div>
           <div className="mt-3 grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-6">
@@ -127,6 +154,7 @@ export default function MatchPage() {
               )}
               <div className="mt-1.5 text-xs text-muted">
                 {f.category === "live" ? `${f.minute}' · ${f.gameStateLabel}` : f.gameStateLabel}
+                {openNodes > 0 && ` · ${openNodes} nodes trading`}
               </div>
             </div>
             <div className="display text-left text-2xl leading-tight sm:text-4xl">{f.awayTeam}</div>
@@ -143,86 +171,77 @@ export default function MatchPage() {
 
       {admin && data.hasReplay && <ReplayControls fixtureId={f.fixtureId} replay={data.replay} />}
 
-      {/* MOMENTS — the signature strip. Cards slam in on the play, lock on the resolution. */}
-      {micros.length > 0 && (
-        <section className="rounded-2xl border border-board-500/25 bg-board-500/[0.04] p-3">
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            <span className="display text-lg leading-none text-board-400">MOMENTS</span>
-            {openMoments > 0 && (
-              <span className="chip border border-board-500/30 bg-board-500/10 text-board-400 animate-board-flash">
-                {openMoments} open — call it before it locks
-              </span>
-            )}
-            {eng?.profile && eng.profile.streakMultiplier > 1 && (
-              <span className="chip border border-grass-500/30 bg-grass-500/10 text-grass-300">
-                {eng.profile.streakMultiplier}× streak boost
-              </span>
-            )}
-            {eng?.matchPass ? (
-              <span className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300">
-                Pass · ${eng.matchPass.chipsLeft} chips left
-              </span>
-            ) : (
-              f.category !== "finished" && wallet && (
-                <button
-                  onClick={buyPass}
-                  disabled={passBusy}
-                  className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 hover:border-sky-400/50"
-                >
-                  {passBusy ? "…" : "Match Pass $25 → $30 Moment chips"}
-                </button>
-              )
-            )}
-            <span className="text-xs text-muted">
-              Opens on the play · locks the instant it resolves · no late calls, ever.
-            </span>
-          </div>
-          {passMsg && <p className="mb-2 text-xs text-grass-300">{passMsg}</p>}
-          <div className="flex gap-3 overflow-x-auto pb-1">
-            <AnimatePresence mode="popLayout">
-              {micros.map((m) => (
-                <MicroMarketCard
-                  key={m.marketId}
-                  market={m}
-                  myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
-                  nowClockSec={f.minute * 60}
-                />
-              ))}
-            </AnimatePresence>
-          </div>
-        </section>
-      )}
+      <MarketGraph
+        markets={data.markets}
+        selectedId={selectedId}
+        onSelect={(id) => setSelectedId(id)}
+      />
 
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
-        <section>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Match markets</h2>
-            {f.category !== "finished" && (
-              <Link href="/props" className="text-xs text-sky-300 hover:underline">
-                + Write your own prop
-              </Link>
-            )}
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-            {fixedMarkets.map((m) => (
-              <MarketCard key={m.marketId} market={m} myPositions={myPositions.filter((p) => p.marketId === m.marketId)} />
-            ))}
-          </div>
-          {f.category !== "finished" && (
-            <div className="mt-4">
-              <ParlaySlip markets={data.markets} fixtureId={f.fixtureId} />
+        <section className="space-y-4">
+          {selected ? (
+            <div>
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted">Trade ticket</h2>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(null)}
+                  className="text-xs text-muted hover:text-chalk"
+                >
+                  Clear
+                </button>
+              </div>
+              {selected.kind === "micro" ? (
+                <MicroMarketCard
+                  market={selected}
+                  myPositions={myPositions.filter((p) => p.marketId === selected.marketId)}
+                  nowClockSec={f.minute * 60}
+                />
+              ) : (
+                <MarketCard
+                  market={selected}
+                  myPositions={myPositions.filter((p) => p.marketId === selected.marketId)}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="card p-5 text-sm text-muted">
+              Select a node on the living graph to open a buy/sell ticket. Exit mid-play when the tape
+              moves — this is an exchange, not a sportsbook.
+            </div>
+          )}
+
+          {micros.filter((m) => m.tradable).length > 0 && (
+            <div>
+              <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">
+                Streaming nodes
+              </h2>
+              <div className="flex gap-3 overflow-x-auto pb-1">
+                {micros
+                  .filter((m) => m.tradable || m.status === "locked" || m.status === "settled")
+                  .slice(0, 8)
+                  .map((m) => (
+                    <MicroMarketCard
+                      key={m.marketId}
+                      market={m}
+                      myPositions={myPositions.filter((p) => p.marketId === m.marketId)}
+                      nowClockSec={f.minute * 60}
+                    />
+                  ))}
+              </div>
             </div>
           )}
         </section>
+
         <aside className="space-y-4">
-          <SentimentTape items={eng?.sentiment ?? []} />
+          <VolatilityTape items={data.priceJumps ?? []} onSelectMarket={setSelectedId} />
           {started ? (
             <MatchTimeline events={data.timeline} />
           ) : (
             <div className="card p-4 text-sm text-muted">
-              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">Kickoff</h3>
-              Markets are open now. When the whistle goes, Moments start popping on the action —
-              and everything settles from the TxLINE proof at full time.
+              <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-muted">Pre-kick</h3>
+              Root markets are already tradable. At whistle, event nodes spawn into the graph and
+              stream-settle as TxLINE proves each play.
             </div>
           )}
         </aside>
@@ -231,7 +250,6 @@ export default function MatchPage() {
   );
 }
 
-/** A score digit that pops amber on change — the goal moment. */
 function ScoreDigit({ value }: { value: number }) {
   return (
     <motion.span

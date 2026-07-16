@@ -104,11 +104,13 @@ export const SEED_FIXTURES: SeedFixture[] = [
       ev(11, 66, 4, 2, 1, 5, 4, 2, 1, 0, 0, "PENALTY to Argentina! Messi steps up… (66')", "penalty", 2, 3960),
       ev(12, 67, 4, 2, 2, 5, 4, 2, 1, 0, 0, "GOAL! Argentina 2-2 — Messi buries the penalty (67')", "goal", 2, 4020),
       ev(13, 74, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Yellow card — Argentina (74')", "yellow_card", 2),
+      // Red card opens the recursive RED CARD reaction market (opponent to score).
+      ev(14, 75, 4, 2, 2, 5, 5, 2, 2, 0, 1, "RED CARD — Argentina! Down to ten (75')", "red_card", 2, 4500),
       // Danger→shot micro opens at 77:40 — resolves YES on the 78' goal (20s later).
-      ev(14, 77, 4, 2, 2, 5, 5, 2, 2, 0, 0, "Brazil pouring forward — dangerous attack! (77')", "high_danger_possession", 1, 4660),
-      ev(15, 78, 4, 3, 2, 6, 5, 2, 2, 0, 0, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')", "goal", 1, 4680),
-      ev(16, 90, 4, 3, 2, 6, 5, 2, 2, 0, 0, "Into added time — Brazil clinging on"),
-      ev(17, 94, 5, 3, 2, 6, 5, 2, 2, 0, 0, "FULL TIME — Brazil 3-2 Argentina", "game_finalised", 0),
+      ev(15, 77, 4, 2, 2, 5, 5, 2, 2, 0, 1, "Brazil pouring forward — dangerous attack! (77')", "high_danger_possession", 1, 4660),
+      ev(16, 78, 4, 3, 2, 6, 5, 2, 2, 0, 1, "GOAL! Brazil 3-2 — Vinícius again, what a match! (78')", "goal", 1, 4680),
+      ev(17, 90, 4, 3, 2, 6, 5, 2, 2, 0, 1, "Into added time — Brazil clinging on"),
+      ev(18, 94, 5, 3, 2, 6, 5, 2, 2, 0, 1, "FULL TIME — Brazil 3-2 Argentina", "game_finalised", 0),
     ],
   },
 

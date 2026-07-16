@@ -36,7 +36,7 @@ export default function AnalyticsPage() {
         <div className="bg-gradient-to-br from-night-700/50 to-transparent p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h1 className="display text-3xl leading-none">
-              MARKET <span className="text-board-400">PULSE</span>
+              EXCHANGE <span className="text-board-400">PULSE</span>
             </h1>
             <span className="chip border border-white/10 bg-white/5 text-muted">
               <span className={clsx("h-1.5 w-1.5 rounded-full", data?.source.streamConnected ? "bg-grass-400 live-dot" : "bg-chalk/30")} />
@@ -44,16 +44,16 @@ export default function AnalyticsPage() {
             </span>
           </div>
           <p className="mt-2 max-w-2xl text-sm text-muted">
-            Live view of the whole exchange: volumes, AMM liquidity, the biggest odds shifts, and
-            implied win probabilities across every World Cup fixture — all repriced in real time
-            from the TxLINE stream.
+            High-frequency view of the living exchange: volumes, LMSR liquidity, the biggest implied-prob
+            shifts, and win probabilities across every World Cup fixture — all repriced from the TxLINE
+            stream.
           </p>
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
             <HeroStat label="Total volume" value={formatVolume(a.totals.volume)} />
             <HeroStat label="Markets" value={String(a.totals.markets)} />
             <HeroStat label="Fixtures" value={String(a.totals.fixtures)} />
             <HeroStat label="Live now" value={String(a.totals.liveFixtures)} tone="text-hot-300" />
-            <HeroStat label="Open moments" value={String(a.totals.openMoments)} tone="text-board-400" />
+            <HeroStat label="Open nodes" value={String(a.totals.openMoments)} tone="text-board-400" />
             <HeroStat label="Custom props" value={String(a.totals.customProps)} />
             <HeroStat label="Settled" value={`${a.totals.settled} / ${a.totals.receipts} receipts`} />
             <HeroStat label="Maker liquidity" value={`$${Math.round(a.totals.liquiditySubsidy).toLocaleString()}`} sub="Σ b·ln(N)" />

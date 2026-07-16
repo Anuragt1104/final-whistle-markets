@@ -17,6 +17,10 @@ export interface AppConfig {
   fwmProgramId: string;
   txoracleProgramId: string;
   mockUsdcMint: string;
+  /** Base58 or JSON byte-array secret for the server keeper that signs settle_market. */
+  solanaKeeperSecret: string;
+  /** Soft-disable Moment streak share boosts so exchange P&L stays clean for demos. */
+  streakBoostEnabled: boolean;
 }
 
 export function getConfig(): AppConfig {
@@ -34,7 +38,10 @@ export function getConfig(): AppConfig {
     fwmProgramId: env.NEXT_PUBLIC_FWM_PROGRAM_ID || "8wb9GJyG8SCJD3ScUpaXvf3pinwcU2dJPYLn4VuzHHKQ",
     txoracleProgramId:
       env.NEXT_PUBLIC_TXORACLE_PROGRAM_ID || "6pW64gN1s2uqjHkn1unFeEjAwJkPGHoppGvS715wyP2J",
-    mockUsdcMint: env.NEXT_PUBLIC_MOCK_USDC_MINT || "",
+    mockUsdcMint: env.NEXT_PUBLIC_MOCK_USDC_MINT || "DT1pBp2vregQ7BADTHMqaED1J3wSaEfQHMUVtcu6CkNb",
+    solanaKeeperSecret: env.SOLANA_KEEPER_SECRET || "",
+    // Default OFF — Prediction track demos should show clean trade P&L, not gamification.
+    streakBoostEnabled: env.STREAK_BOOST_ENABLED === "1" || env.STREAK_BOOST_ENABLED === "true",
   };
 }
 

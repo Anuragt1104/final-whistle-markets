@@ -51,6 +51,10 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     deadlineClockSec: m.micro?.deadlineClockSec,
     openedClockSec: m.micro?.openedClockSec,
     microParticipant: m.micro?.participant,
+    graphNodeKind: m.graphNodeKind,
+    parentMarketId: m.parentMarketId,
+    spawnedByEvent: m.spawnedByEvent,
+    impossible: m.impossible,
   };
 }
 

@@ -15,7 +15,10 @@
     "seed:replay": "tsx scripts/print-replay.ts"
   },
   "dependencies": {
+    "@coral-xyz/anchor": "^0.32.1",
+    "@solana/spl-token": "^0.4.9",
     "@solana/web3.js": "^1.95.3",
+    "bn.js": "^5.2.5",
     "clsx": "^2.1.1",
     "framer-motion": "^12.42.2",
     "next": "~14.2",
@@ -23,6 +26,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@types/bn.js": "^5.2.0",
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",

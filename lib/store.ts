@@ -13,7 +13,7 @@ import { prices as ammPrices, sharesForBudget, sellShares as ammSell } from "./a
 import { verifyValidation } from "./merkle";
 import { createCustomPropMarket, createMarketsForFixture, createMicroMarket } from "./markets";
 import { createMacroMarkets } from "./macro";
-import { normalizeLiveFrame, normalizeReplayEvent, TRIGGERS, triggerByName } from "./liveEngine";
+import { normalizeLiveFrame, normalizeReplayEvent, TRIGGERS, triggerByName, redCardSide } from "./liveEngine";
 import { resolve, VOID_OUTCOME, type CustomPropParams } from "./predicate";
 import {
   XP,
@@ -38,6 +38,7 @@ import type {
   Parlay,
   ParlayLeg,
   Position,
+  PriceJump,
   ReplayState,
   SentimentEvent,
   SettlementReceipt,
@@ -115,6 +116,8 @@ class Store {
   keeperTips: KeeperTip[] = [];
   /** Wallet that last settled a market (for tip-the-keeper). */
   lastSettler = new Map<string, string>();
+  /** Event-keyed price jumps for the volatility / trade tape. */
+  priceJumps: PriceJump[] = [];
   version = 0;
   liveLoading = false;
   liveError: string | null = null;
@@ -383,6 +386,7 @@ class Store {
     this.squads.clear();
     this.keeperTips = [];
     this.lastSettler.clear();
+    this.priceJumps = [];
     this.lastProcessedSeq.clear(); // else post-reset replay events get deduped
     this.recentEvents.clear();
 
@@ -595,13 +599,11 @@ class Store {
           spendWhole = 0;
         }
       }
-      // Moment streak multiplier on paid stakes.
-      if (!usedPassChip) {
+      // Moment streak multiplier on paid stakes (opt-in — off by default for exchange demos).
+      if (!usedPassChip && getConfig().streakBoostEnabled) {
         const prof = this.ensureProfile(wallet);
         const mult = streakMultiplier(prof.momentStreak);
-        if (mult > 1) spendWhole = budgetWhole; // stake stays; effective shares boosted below via budget
         // Apply multiplier by increasing the budget the LMSR sees while charging the user the base.
-        // User pays budgetWhole; market receives budgetWhole * mult worth of buying power.
         if (mult > 1) {
           const quoteBoosted = sharesForBudget(this.qArr(m), m.b, i, budgetWhole * mult);
           const costBase = Math.round(budgetWhole * USDC_UNIT);
@@ -797,6 +799,9 @@ class Store {
     }
 
     let validationStatus: SettlementReceipt["validationStatus"];
+    let settlementTx: string | undefined;
+    let validationTx: string | undefined;
+
     if (proof.source === "replay") {
       const v = verifyValidation(proof.validation, proof.mainRoot);
       if (!v.ok) {
@@ -809,8 +814,13 @@ class Store {
         return { ok: false, error: this.settleErrors.get(marketId), status: market.status };
       }
       validationStatus = "verified_offchain";
+      settlementTx = fakeSig(`settle:${marketId}`);
     } else {
+      // Live proof from authenticated TxLINE API.
       validationStatus = cfg.settlementMode === "on_chain" ? "verified_onchain" : "verified_offchain";
+      if (cfg.settlementMode === "off_chain") {
+        settlementTx = fakeSig(`settle:${marketId}`);
+      }
     }
 
     const result = resolve(predicate, finalStats);
@@ -843,6 +853,42 @@ class Store {
     }
     const winningRedemption = isVoid ? refunded : Math.round(winningShares * USDC_UNIT);
 
+    // On-chain CPI path: submit settle_market with validate_stat when configured.
+    // LMSR ledger above is always settled; on-chain proves trustless escrow unlock.
+    if (cfg.settlementMode === "on_chain" && proof.source === "live" && !isVoid) {
+      try {
+        const { submitTrustlessSettle } = await import("./solana/settle");
+        const winningIdx = Math.max(
+          0,
+          market.outcomes.findIndex((o) => o.id === result.winningOutcome),
+        );
+        const chain = await submitTrustlessSettle({
+          marketId,
+          winningOutcomeIndex: winningIdx,
+          numOutcomes: market.outcomes.length,
+          validation: proof.validation,
+        });
+        if (chain.ok && chain.settlementTx) {
+          settlementTx = chain.settlementTx;
+          validationTx = chain.settlementTx; // CPI embeds validate_stat in the same tx
+          validationStatus = "verified_onchain";
+        } else if (!chain.skipped) {
+          // Soft-fail: keep off-chain settlement, surface error for keeper UI.
+          this.settleErrors.set(marketId, `On-chain CPI: ${chain.error ?? "failed"}`);
+          validationStatus = "verified_offchain";
+          settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+        } else {
+          validationStatus = "verified_offchain";
+          settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+          if (chain.error) this.settleErrors.set(marketId, `On-chain skipped: ${chain.error}`);
+        }
+      } catch (e: any) {
+        validationStatus = "verified_offchain";
+        settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+        this.settleErrors.set(marketId, `On-chain CPI error: ${e?.message ?? e}`);
+      }
+    }
+
     const receiptId = `rcpt-${marketId}`;
     const receipt: SettlementReceipt = {
       receiptId,
@@ -859,7 +905,8 @@ class Store {
       merkleRoot: proof.mainRoot,
       rootAnchored: proof.anchored,
       validationStatus,
-      settlementTx: cfg.settlementMode === "off_chain" ? fakeSig(`settle:${marketId}`) : undefined,
+      validationTx,
+      settlementTx,
       winningOutcome: result.winningOutcome,
       payoutSummary: {
         totalPool: market.volume,
@@ -875,7 +922,7 @@ class Store {
     market.status = "settled";
     market.winningOutcome = result.winningOutcome;
     market.settlementReceiptId = receiptId;
-    this.settleErrors.delete(marketId);
+    if (validationStatus === "verified_onchain") this.settleErrors.delete(marketId);
     this.reconcileParlaysForMarket(marketId);
     this.bump();
     return { ok: true, receipt, status: "settled" };
@@ -925,8 +972,20 @@ class Store {
     const last = this.lastProcessedSeq.get(ev.fixtureId) ?? 0;
     if (ev.seq <= last) return;
 
+    // Snapshot meso prices before aggregates so we can emit a volatility tape.
+    const beforePrices = new Map<string, Record<string, number>>();
+    for (const m of this.marketsForFixture(ev.fixtureId)) {
+      if (m.kind === "micro" || m.status === "settled") continue;
+      beforePrices.set(m.marketId, this.impliedFor(m));
+    }
+
     // PHASE 1 — apply match aggregates + fixed-slate status sweep (skip micros).
     this.applyAggregates(ev);
+
+    // PHASE 1b — nudge LMSR books on material events (HFT exchange feel).
+    this.nudgeBooksOnEvent(ev);
+    this.markImpossibleBranches(ev.fixtureId);
+    this.recordPriceJumps(ev, beforePrices);
 
     // PHASE 2 — LOCK every open micro-market whose resolver just arrived.
     const lockedNow: Market[] = [];
@@ -940,11 +999,15 @@ class Store {
       }
     }
 
-    // PHASE 3 — SETTLE the markets locked this turn (event-resolved).
+    // PHASE 3 — SETTLE the markets locked this turn (event-resolved / streaming settle).
+    const settledParents: Market[] = [];
     for (const m of lockedNow) {
       const rule = m.micro ? triggerByName(m.micro.rule) : undefined;
       const outcome = rule ? rule.resolve(ev, m) : "no";
-      if (outcome) this.settleMicroMarket(m, outcome);
+      if (outcome) {
+        this.settleMicroMarket(m, outcome);
+        settledParents.push(m);
+      }
     }
 
     // PHASE 4 — OPEN new micro-markets (never leaves a just-resolved one open).
@@ -957,7 +1020,20 @@ class Store {
       if (active) continue;
       const f = this.fixtures.get(ev.fixtureId);
       if (!f) continue;
-      const micro = createMicroMarket(f, rule, ev, nowSec());
+      const parent = settledParents.find((p) => p.micro?.rule !== rule.name);
+      const micro = createMicroMarket(f, rule, ev, nowSec(), {
+        parentMarketId: parent?.marketId,
+        spawnedByEvent: `${ev.action || "event"}@${ev.seq}`,
+      });
+      // Red-card side may be inferred from stats rather than Action.Participant.
+      if (rule.name === "red_card_reaction" && micro.micro) {
+        const side = redCardSide(ev, ctx.recent);
+        if (side) {
+          micro.micro.participant = side;
+          const team = side === 2 ? f.awayTeam : f.homeTeam;
+          micro.title = rule.banner(team);
+        }
+      }
       this.markets.set(micro.marketId, micro);
     }
 
@@ -968,6 +1044,114 @@ class Store {
     this.recentEvents.set(ev.fixtureId, ring);
     this.lastProcessedSeq.set(ev.fixtureId, ev.seq);
     this.bump();
+  }
+
+  /** Soft-reprice meso books when the feed fires a material event. */
+  private nudgeBooksOnEvent(ev: MatchEvent) {
+    const isGoal = ev.action === "goal";
+    if (!isGoal && ev.action !== "penalty" && ev.action !== "var" && ev.action !== "red_card" && ev.action !== "sending_off") {
+      return;
+    }
+
+    for (const m of this.marketsForFixture(ev.fixtureId)) {
+      if (m.kind === "micro" || m.status === "settled" || m.impossible) continue;
+      if (m.template === "match_result" && isGoal && (ev.participant === 1 || ev.participant === 2)) {
+        const winner = ev.participant === 1 ? "home" : "away";
+        const loser = winner === "home" ? "away" : "home";
+        m.q[winner] = (m.q[winner] ?? 0) + m.b * 0.55;
+        m.q[loser] = (m.q[loser] ?? 0) - m.b * 0.25;
+        m.q.draw = (m.q.draw ?? 0) - m.b * 0.2;
+        this.pushHistory(m);
+      } else if (m.template === "total_goals_over" && isGoal) {
+        m.q.yes = (m.q.yes ?? 0) + m.b * 0.35;
+        m.q.no = (m.q.no ?? 0) - m.b * 0.2;
+        this.pushHistory(m);
+      } else if (m.template === "both_teams_to_score" && isGoal) {
+        m.q.yes = (m.q.yes ?? 0) + m.b * 0.25;
+        this.pushHistory(m);
+      } else if (m.template === "first_to_score" && isGoal) {
+        const scored = ev.participant === 1 ? "home" : ev.participant === 2 ? "away" : null;
+        if (scored) {
+          m.q[scored] = (m.q[scored] ?? 0) + m.b * 0.8;
+          m.q.none = (m.q.none ?? 0) - m.b * 0.6;
+          this.pushHistory(m);
+        }
+      } else if (m.template === "match_result" && (ev.action === "red_card" || ev.action === "sending_off")) {
+        // Carded side's win prob drops.
+        const carded = ev.participant === 2 ? "away" : ev.participant === 1 ? "home" : null;
+        if (carded) {
+          const other = carded === "home" ? "away" : "home";
+          m.q[carded] = (m.q[carded] ?? 0) - m.b * 0.35;
+          m.q[other] = (m.q[other] ?? 0) + m.b * 0.3;
+          this.pushHistory(m);
+        }
+      }
+    }
+  }
+
+  /** Dim branches that reality has eliminated. */
+  private markImpossibleBranches(fixtureId: string) {
+    const f = this.fixtures.get(fixtureId);
+    if (!f) return;
+    const scored = f.score.home + f.score.away > 0;
+    for (const m of this.marketsForFixture(fixtureId)) {
+      if (m.template === "first_to_score" && scored && m.status !== "settled") {
+        // "none" is dead; market still tradable on home/away but flag for UI.
+        m.impossible = false; // keep tradable — only annotate via tape
+      }
+      // 0-0 draw conviction collapses after a goal — we don't kill the market,
+      // graph UI dims the draw outcome via prices.
+    }
+  }
+
+  private recordPriceJumps(ev: MatchEvent, before: Map<string, Record<string, number>>) {
+    const f = this.fixtures.get(ev.fixtureId);
+    if (!f) return;
+    const eventLabel =
+      ev.action === "goal"
+        ? `Goal @ ${Math.round(ev.clockSec / 60)}'`
+        : ev.action === "penalty"
+          ? `Penalty @ ${Math.round(ev.clockSec / 60)}'`
+          : ev.action === "corner"
+            ? `Corner @ ${Math.round(ev.clockSec / 60)}'`
+            : ev.action === "red_card" || ev.action === "sending_off"
+              ? `Red card @ ${Math.round(ev.clockSec / 60)}'`
+              : ev.action === "var"
+                ? `VAR @ ${Math.round(ev.clockSec / 60)}'`
+                : `${ev.action || "update"} @ ${Math.round(ev.clockSec / 60)}'`;
+
+    for (const m of this.marketsForFixture(ev.fixtureId)) {
+      const prev = before.get(m.marketId);
+      if (!prev) continue;
+      const now = this.impliedFor(m);
+      let bestId = "";
+      let bestDelta = 0;
+      for (const o of m.outcomes) {
+        const d = Math.abs((now[o.id] ?? 0) - (prev[o.id] ?? 0));
+        if (d > bestDelta) {
+          bestDelta = d;
+          bestId = o.id;
+        }
+      }
+      if (bestDelta < 0.03 || !bestId) continue;
+      this.priceJumps.unshift({
+        id: `pj-${ev.fixtureId}-${ev.seq}-${m.marketId}`,
+        fixtureId: ev.fixtureId,
+        marketId: m.marketId,
+        marketTitle: m.title,
+        outcome: bestId,
+        from: prev[bestId] ?? 0,
+        to: now[bestId] ?? 0,
+        eventLabel,
+        minute: Math.round(ev.clockSec / 60),
+        ts: nowSec(),
+      });
+    }
+    if (this.priceJumps.length > 80) this.priceJumps.length = 80;
+  }
+
+  priceJumpsFor(fixtureId: string): PriceJump[] {
+    return this.priceJumps.filter((j) => j.fixtureId === fixtureId).slice(0, 24);
   }
 
   private applyAggregates(ev: MatchEvent) {
@@ -1628,6 +1812,7 @@ class Store {
       this.squads.clear();
       this.keeperTips = [];
       this.lastSettler.clear();
+      this.priceJumps = [];
       this.lastProcessedSeq.clear();
       this.recentEvents.clear();
       this.liveLoading = true;

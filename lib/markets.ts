@@ -8,7 +8,35 @@ import { USDC_UNIT } from "./config";
 import { prices as ammPrices } from "./amm";
 import { buildCustomPropSpec, buildMarketSpec, type BuildOptions, type CustomPropParams } from "./predicate";
 import type { TriggerRule } from "./liveEngine";
-import type { Fixture, Market, MarketTemplate, MatchEvent, PricePoint } from "./types";
+import type { Fixture, GraphNodeKind, Market, MarketTemplate, MatchEvent, PricePoint } from "./types";
+
+function graphKindForTemplate(t: MarketTemplate): GraphNodeKind {
+  switch (t) {
+    case "match_result":
+      return "result";
+    case "total_goals_over":
+    case "team_total_goals":
+    case "both_teams_to_score":
+    case "first_to_score":
+      return "goals";
+    case "corners_over":
+      return "corners";
+    case "custom_prop":
+      return "props";
+    default:
+      return "meso";
+  }
+}
+
+function graphKindForRule(ruleName: string): GraphNodeKind {
+  if (ruleName.startsWith("penalty")) return "penalties";
+  if (ruleName.startsWith("corner") || ruleName === "next_corner") return "corners";
+  if (ruleName.startsWith("var")) return "var";
+  if (ruleName.includes("red") || ruleName.includes("card")) return "cards";
+  if (ruleName.includes("goal") || ruleName === "next_goal" || ruleName === "danger_to_shot") return "goals";
+  if (ruleName.startsWith("freekick")) return "next";
+  return "next";
+}
 
 /** Deterministic, valid 32-byte address standing in for the market escrow PDA. */
 export function deriveEscrowAddress(marketId: string): string {
@@ -172,6 +200,8 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
       predicate: spec.predicate,
       lockTime: fixture.kickoffTime,
       status: "open",
+      kind: "fixed",
+      graphNodeKind: graphKindForTemplate(cfg.template),
       q,
       b,
       volume,
@@ -216,6 +246,7 @@ export function createCustomPropMarket(
     lockTime: fixture.kickoffTime,
     status: "open",
     kind: "custom",
+    graphNodeKind: "props",
     creator,
     q: { yes: qArr[0], no: qArr[1] },
     b,
@@ -236,6 +267,7 @@ export function createMicroMarket(
   rule: TriggerRule,
   ev: MatchEvent,
   createdAt: number,
+  opts?: { parentMarketId?: string; spawnedByEvent?: string },
 ): Market {
   const marketId = `micro-${fixture.fixtureId}-${rule.name}-${ev.seq}`;
   const b = 50;
@@ -259,6 +291,9 @@ export function createMicroMarket(
     lockTime: fixture.kickoffTime,
     status: "live",
     kind: "micro",
+    graphNodeKind: graphKindForRule(rule.name),
+    parentMarketId: opts?.parentMarketId,
+    spawnedByEvent: opts?.spawnedByEvent ?? `${ev.action}@${ev.seq}`,
     micro: {
       rule: rule.name,
       question: rule.question,

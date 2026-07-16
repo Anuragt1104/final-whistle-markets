@@ -59,7 +59,7 @@ export default function LobbyPage() {
                 </span>
                 {openMoments > 0 && (
                   <span className="chip border border-board-500/30 bg-board-500/10 text-board-400 animate-board-flash">
-                    ⚡ {openMoments} moment{openMoments > 1 ? "s" : ""} open now
+                    {openMoments} live node{openMoments > 1 ? "s" : ""} trading
                   </span>
                 )}
               </div>
@@ -71,19 +71,21 @@ export default function LobbyPage() {
                 <span>{liveMatch.awayTeam}</span>
               </div>
               <p className="mt-3 max-w-2xl text-sm text-muted">
-                Prices are moving on every play. Tap in — every payout settles from a verifiable
-                TxLINE proof. <span className="text-grass-400 group-hover:underline">Watch &amp; predict →</span>
+                The living market graph is repricing on every TxLINE event. Buy and sell mid-play —
+                settle from a Merkle proof.{" "}
+                <span className="text-grass-400 group-hover:underline">Open the exchange →</span>
               </p>
             </Link>
           ) : (
             <>
               <h1 className="display text-4xl leading-none sm:text-6xl">
-                Call the <span className="text-board-400">next moment</span>
+                Trade the <span className="text-board-400">living graph</span>
               </h1>
               <p className="mt-3 max-w-2xl text-sm text-muted">
-                Live World Cup markets that open on the action — a penalty, a corner, a VAR check —
-                and lock the instant the play resolves. Every payout settles from a verifiable
-                TxLINE proof on Solana. <span className="text-grass-400">No black-box outcomes.</span>
+                High-frequency sports exchange for the World Cup. Markets spawn and settle as the
+                match unfolds — trade probabilities, exit mid-play for P&amp;L, unlock escrow via
+                trustless TxLINE CPI on Solana.{" "}
+                <span className="text-grass-400">Not a sportsbook. An exchange.</span>
               </p>
               {nextUp && (
                 <Link
@@ -107,17 +109,14 @@ export default function LobbyPage() {
             {data?.source && (
               <Stat label="Data" value={`TxLINE ${data.source.mode === "live" ? "live" : "replay"}`} />
             )}
-            <Link href="/whistleboard" className="chip border border-board-500/25 bg-board-500/10 text-board-400 transition hover:border-board-500/50">
-              Whistleboard →
-            </Link>
-            <Link href="/season" className="chip border border-grass-500/25 bg-grass-500/10 text-grass-300 transition hover:border-grass-500/50">
-              Season ladder →
-            </Link>
             <Link href="/analytics" className="chip border border-white/10 bg-white/5 text-muted transition hover:border-white/25">
-              Market pulse →
+              Exchange pulse →
             </Link>
-            <Link href="/props" className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 transition hover:border-sky-500/50">
-              Write a prop →
+            <Link href="/keeper" className="chip border border-grass-500/25 bg-grass-500/10 text-grass-300 transition hover:border-grass-500/50">
+              Keeper settle →
+            </Link>
+            <Link href="/verify" className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 transition hover:border-sky-500/50">
+              Proof lab →
             </Link>
           </div>
         </div>

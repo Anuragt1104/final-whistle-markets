@@ -1,47 +1,32 @@
-# 🏁 Final Whistle Markets
+# Final Whistle Markets
 
-**Trade the World Cup on a live exchange where every payout is backed by a verifiable TxLINE proof — settled on Solana.**
+**High-frequency sports exchange for the World Cup — a Living Market Graph powered by TxLINE.**
 
-> No black-box settlement. Prices move live like Polymarket/Kalshi, and every resolved market produces a proof receipt users and judges can inspect.
+> Not a Polymarket clone. Not a sportsbook. Traders buy *and* sell implied probabilities as the match unfolds; event nodes spawn and stream-settle; keepers unlock escrow via trustless CPI into Txoracle `validate_stat`.
 
 Built for the **TxODDS — Prediction Markets and Settlement** track.
 
-**🌐 Live app:** [final-whistle-markets.vercel.app](https://final-whistle-markets.vercel.app) — running on real TxLINE World Cup data (all fixtures, live scores, proof-settled markets).
+**Live app:** [final-whistle-markets.vercel.app](https://final-whistle-markets.vercel.app) · **Repo:** [github.com/Anuragt1104/final-whistle-markets](https://github.com/Anuragt1104/final-whistle-markets)
 
 ---
 
 ## What it is
 
-A prediction **exchange** for the FIFA World Cup:
+A **Living Market Graph** exchange:
 
-- **Real World Cup data from TxLINE** — fixtures, live scores, and settlement proofs. The app pulls the real schedule (competition `72`), categorizes every match as **Upcoming / Live / Finished**, and updates in-play scores on a poll.
-- **Live AMM pricing (Polymarket/Kalshi-style)** — each outcome trades as a ¢ price that moves as people buy/sell. Backed by an **LMSR** market maker (`lib/amm.ts`): prices always sum to 100%, the book is always liquid, and shares redeem at **1 mock-USDC** if the outcome wins.
-- **Proof-backed settlement** — when a match is final, anyone (a keeper) settles it: the app fetches the TxLINE three-stage Merkle score proof, resolves the outcome from the market's canonical predicate, and unlocks redemptions. Every settlement writes a **receipt** showing the proof path and the on-chain-anchored root.
-- **Wallet, balances, P&L** — connect a wallet (or use the built-in demo wallet), get mock-USDC, trade, and track a real portfolio.
+- **Trade, don’t just predict** — LMSR AMM with buy *and* sell mid-match. Exit for P&L when the volatility tape jumps on a TxLINE goal/card/VAR.
+- **Event-reactive markets** — penalties, corners, VAR, next-goal / next-corner chains, red-card reaction nodes. The graph restructures live from the SSE stream.
+- **Streaming settlement** — micro-nodes lock and pay as soon as the resolving event lands (same-turn lock-before-settle; sniping is structurally impossible).
+- **Proof-backed meso settlement** — keeper fetches TxLINE three-stage Merkle proofs, resolves canonical predicates, writes inspectable receipts.
+- **Dual-rail Solana CPI** — `SETTLEMENT_MODE=on_chain` has the Keeper API submit `settle_market` with a real `validate_stat` CPI. LMSR trades stay on the mock ledger for UX speed; the receipt carries the explorer tx when CPI succeeds. Honest labeling beats fake “everything on-chain.”
 
-Five market templates per fixture: **match result, over 2.5 goals, both teams to score, team 2+ goals, over 10.5 corners.**
+Fixed templates per fixture: **match result, over 2.5, BTTS, team 2+, corners, first to score** (+ custom props).
 
-**⚡ Live micro-markets** — markets also open *dynamically from the match action* and lock the instant the play resolves: a `penalty` event spawns *"Will this penalty be scored?"*, a `corner` spawns *"Goal within 45s?"*, a dangerous attack spawns *"Shot from this attack?"*, a VAR check spawns *"Will the decision change?"*. In live mode they mint in real time from the TxLINE SSE stream (`/api/scores/stream`) — **verified during a real World Cup match** (a live `high_danger_possession` frame opened the market; the real shot seconds later settled it). Trading after the outcome is known is **structurally impossible**: every event runs through a synchronous lock-before-settle reducer on the server, so a post-lock trade is rejected in the same JS turn the resolving event lands ([TECHNICAL.md §9](TECHNICAL.md#9-live-micro-markets-event-driven), proven by `npm run test:micro` + `npm run test:stream`).
-
-### Why fans open it — and the business path
-The second-screen moment is the product: when the referee points to the spot,
-90 seconds of pure attention exist that no sportsbook currently monetizes well.
-Final Whistle bottles exactly that window — a one-tap call that locks with the
-kick. The engine is deliberately picky (penalties, dangerous free kicks,
-corners, box pressure, VAR — never throw-ins), so every card that appears is
-worth interrupting a fan for. Viable paths on top of the working build:
-**(1)** an AMM spread/fee on volume (the LMSR maker already prices every trade);
-**(2)** freemium — free coins to play, paid top-ups and season passes;
-**(3)** B2B: license the *Moments engine* (feed → trigger → lock → proof-settled
-payout) to broadcasters and sportsbooks as a white-label overlay, with
-sponsor-branded moments; **(4)** the aggregated one-tap flow is a live fan-
-sentiment feed with licensing value of its own.
-
-### Two settlement paths (both wired, honestly labeled)
+### Two settlement paths (honestly labeled)
 | Mode | What happens | Default |
 |------|--------------|---------|
-| **Off-chain verify** | App fetches the authenticated TxLINE proof (anchored on-chain by Txoracle) and settles app-side escrow. | ✅ running default |
-| **On-chain CPI** | The deployed `final_whistle_markets` Anchor program CPIs into TxLINE's `validateStat`; a bad proof reverts the tx. | opt-in (`SETTLEMENT_MODE=on_chain`) |
+| **Off-chain verify** | TxLINE proof → Merkle/API verify → settle LMSR ledger | ✅ default |
+| **On-chain CPI** | Same proof → Keeper builds `validate_ix_data` → `settle_market` CPI into Txoracle | opt-in (`SETTLEMENT_MODE=on_chain` + `SOLANA_KEEPER_SECRET`) |
 
 ---
 
@@ -52,55 +37,59 @@ npm install
 npm run dev            # http://localhost:3000
 ```
 
-Runs out of the box in **replay mode** (seeded fixtures, no key needed). To use **real World Cup data**, add a TxLINE World Cup free-tier API token:
+Runs out of the box in **replay mode** (seeded fixtures, no key needed). For **real World Cup data**:
 
 ```bash
 cp .env.example .env.local
-# set in .env.local:
-TXLINE_SOURCE=live
-TXLINE_API_TOKEN=<your X-Api-Token>
-TXLINE_COMPETITION_ID=72
+# TXLINE_SOURCE=live
+# TXLINE_API_TOKEN=<token>
+# TXLINE_COMPETITION_ID=72
 ```
 
-Other scripts:
 ```bash
-npm run test:predicate # 44 deterministic tests: predicate + Merkle + AMM
+npm run test:predicate
+npm run test:micro
 npm run build && npm start
 ```
 
 ### Try it in ~90 seconds
-1. Open the app, hit **Connect wallet** (Phantom, or an auto-generated demo wallet with 5,000 mUSDC).
-2. Pick an **Upcoming** match → a market (e.g. *Match result*).
-3. Select an outcome — a Polymarket-style ticket shows the ¢ price, a live quote (shares + payout-if-win), and quick-buy chips. **Buy** and watch the price move.
-4. Check **Portfolio** for balance, positions, and P&L.
-5. On a **Finished** match, open a market → **Settle from TxLINE proof**, then open the **proof receipt** to see the resolved stat and the on-chain-anchored root.
+1. Connect wallet (5,000 mUSDC demo).
+2. Open a match → **Living Market Graph** → tap Match result → **Buy**, then **Sell**.
+3. `?admin=1` on the Brazil seed → watch nodes spawn and the volatility tape fill.
+4. Finished match → **Keeper** → settle → open the **proof receipt** (explorer link when on-chain).
 
 ---
 
 ## Architecture (one screen)
 
 ```
-TxLINE ──► TxlineSource (lib/txline) ──► Store (lib/store.ts) ──► /api/* ──► React UI
- real feed  ├─ LiveTxlineSource            ├─ fixtures / markets / holdings   SSE: /api/stream
- + proofs   └─ ReplayTxlineSource          ├─ LMSR AMM (lib/amm.ts): buy/sell/price
-                                           ├─ wallet balances + P&L
-                                           ├─ predicate engine (lib/predicate.ts)
-                                           └─ settlement: TxLINE proof → resolve → redeem
-
-Solana (optional on-chain mode):
- program/ final_whistle_markets ──CPI──► TxLINE Txoracle.validateStat  (devnet 6pW64g…)
+TxLINE ──► TxlineSource ──► Store ──► /api/* ──► Living Graph + Trade UI
+ SSE/proofs                  ├─ LMSR buy/sell
+                             ├─ ingestEvent → spawn/lock/stream-settle
+                             ├─ price jumps (volatility tape)
+                             └─ settle → proof receipt
+                                  └─ [on_chain] lib/solana/settle.ts → CPI validate_stat
 ```
 
-Frontend + backend are one Next.js (App Router) app. Route handlers are the `market-api`; the store (a `globalThis` singleton) is the live normalization layer; a 30s poller refreshes in-play scores. Full detail in **[TECHNICAL.md](TECHNICAL.md)**.
-
 ### Surfaces
-- `/` — **exchange lobby** (Upcoming / Live / Finished tabs, ¢ prices, volume, sparklines)
-- `/matches/[id]` — **trade** a fixture's markets (buy/sell, live quotes, timeline)
-- `/portfolio` — **balance, positions, P&L, redeem**
-- `/keeper` — **permissionless settlement** queue
-- `/receipts` · `/receipts/[id]` — **proof receipts**
+- `/` — exchange lobby
+- `/matches/[id]` — **Living Market Graph** + trade ticket + volatility tape
+- `/analytics` — exchange pulse
+- `/portfolio` — cash, positions, unrealized P&L, redeem
+- `/keeper` — permissionless settlement queue
+- `/receipts`, `/verify` — proof receipts + Merkle lab
 
-(Replay controls are admin-only at `?admin=1` — the product itself has no demo replay.)
+Demo script: **[DEMO_SCRIPT.md](DEMO_SCRIPT.md)** · Deep dive: **[TECHNICAL.md](TECHNICAL.md)** · Endpoints: **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)**
+
+Replay controls are admin-only at `?admin=1` — the product itself has no public demo replay.
+
+---
+
+## Submission notes (Superteam Earn)
+
+- **Core idea:** Living Market Graph — TxLINE event stream as the clock of an HFT sports exchange.
+- **TxLINE used:** guest auth, fixtures snapshot, scores snapshot, scores SSE stream, stat-validation proofs.
+- **Feedback:** real-time SSE + Merkle proofs are the differentiator; free-tier cutoff and intermittent live quiet periods make a strong replay/admin path essential for judges.
 
 ---
 

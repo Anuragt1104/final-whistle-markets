@@ -2,11 +2,14 @@
 
 ## 1. Product summary
 
-Final Whistle Markets is a World Cup prediction **exchange** whose core claim is
-technical: **settlement is not a black box**. Outcomes trade as live ¢ prices
-against an AMM; when a match ends, anyone settles it from a verifiable TxLINE
-score proof, and every settlement produces a receipt showing the exact proof
-path and the on-chain-anchored root.
+Final Whistle Markets is a **high-frequency sports exchange** — a Living Market
+Graph for the World Cup. The atomic action is **Trade** (buy *and* sell implied
+probabilities mid-match). TxLINE events reprice meso books, spawn streaming
+micro-nodes, and settle them the same JS turn they resolve. Meso markets settle
+from verifiable TxLINE Merkle proofs; with `SETTLEMENT_MODE=on_chain` the Keeper
+API also CPIs into Txoracle `validate_stat` via `lib/solana/settle.ts` and writes
+the Solana explorer tx onto the receipt (dual-rail: LMSR ledger + on-chain escrow
+demo, honestly labeled).
 
 ## 2. Why TxLINE is required
 
@@ -119,14 +122,21 @@ outcome. Five templates ship; unknown templates cannot be published.
    - fetches the proof via `TxlineSource.getStatValidation()` (`statKey`/`statKey2`
      from the predicate, `seq` from the latest score event);
    - **replay** proofs are verified off-chain against the app-generated root;
-     **live** proofs are authenticated TxLINE proofs anchored on-chain (the
-     on-chain `validateStat` CPI is the authoritative check in on-chain mode);
+   - **live** proofs are authenticated TxLINE proofs (root anchored by Txoracle);
    - **resolves** the winning outcome from the predicate;
    - marks winning holdings redeemable (`shares × 1 mUSDC`), losers 0;
+   - when `SETTLEMENT_MODE=on_chain` + `SOLANA_KEEPER_SECRET`: calls
+     `lib/solana/settle.ts` → init market PDA if needed → `settle_market` CPI
+     into `validate_stat` → stores real `settlementTx` on the receipt
+     (soft-fails to off-chain label if CPI unavailable);
    - writes a **receipt** (predicate, final stats, proof endpoint, root,
-     `rootAnchored`, payout summary).
+     `rootAnchored`, payout summary, optional explorer tx).
 4. Winners redeem via `/api/claim`, crediting their balance. Settlement is
    idempotent.
+
+**Dual-rail:** LMSR trading always settles the in-memory mock ledger. On-chain
+mode adds a parallel trustless escrow/CPI proof for judges — not a full LMSR
+on Solana rewrite.
 
 ## 8. Solana program
 

@@ -191,11 +191,30 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
       {/* On-chain */}
       <Section title="On-chain settlement">
         <div className="grid gap-2 sm:grid-cols-2">
-          <Field label="validateStat tx">
-            {receipt.validationTx ? <Mono>{receipt.validationTx}</Mono> : <span className="text-chalk/40">off-chain verify (demo mode)</span>}
+          <Field label="validateStat / settle_market tx">
+            {receipt.settlementTx && receipt.validationStatus === "verified_onchain" ? (
+              <a
+                className="break-all text-sky-300 underline decoration-sky-300/30 hover:decoration-sky-300"
+                href={`https://explorer.solana.com/tx/${receipt.settlementTx}?cluster=devnet`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {receipt.settlementTx.slice(0, 20)}…explorer
+              </a>
+            ) : receipt.settlementTx ? (
+              <Mono>{receipt.settlementTx}</Mono>
+            ) : (
+              <span className="text-chalk/40">off-chain verify (demo mode)</span>
+            )}
           </Field>
-          <Field label="Settlement tx">
-            {receipt.settlementTx ? <Mono>{receipt.settlementTx}</Mono> : <span className="text-chalk/40">off-chain (demo mode)</span>}
+          <Field label="Settlement mode">
+            <span className="text-chalk/80">
+              {receipt.validationStatus === "verified_onchain"
+                ? "Trustless CPI into Txoracle validate_stat"
+                : receipt.validationStatus === "verified_offchain"
+                  ? "Off-chain Merkle verify + mock ledger"
+                  : receipt.validationStatus}
+            </span>
           </Field>
         </div>
       </Section>

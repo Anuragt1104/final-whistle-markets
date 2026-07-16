@@ -32,6 +32,10 @@ export interface MarketSummaryDTO {
   deadlineClockSec?: number;
   openedClockSec?: number;
   microParticipant?: 0 | 1 | 2;
+  graphNodeKind?: string;
+  parentMarketId?: string;
+  spawnedByEvent?: string;
+  impossible?: boolean;
 }
 
 export interface MarketDTO extends MarketSummaryDTO {

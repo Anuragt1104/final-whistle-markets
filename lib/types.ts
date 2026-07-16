@@ -130,6 +130,19 @@ export interface MicroMarketMeta {
   resolvedOutcome?: "yes" | "no";
 }
 
+/** Branch kind in the Living Market Graph UI. */
+export type GraphNodeKind =
+  | "root"
+  | "result"
+  | "goals"
+  | "corners"
+  | "cards"
+  | "var"
+  | "penalties"
+  | "next"
+  | "props"
+  | "meso";
+
 export interface Market {
   marketId: string;
   fixtureId: string;
@@ -154,6 +167,28 @@ export interface Market {
   micro?: MicroMarketMeta;
   /** Wallet that authored a custom prop / insurance policy market. */
   creator?: string;
+  /** Living Market Graph: parent market that spawned this node (recursive chains). */
+  parentMarketId?: string;
+  /** Event that minted this node, e.g. "goal@12" or "red@55". */
+  spawnedByEvent?: string;
+  /** Visual branch in the Living Market Graph. */
+  graphNodeKind?: GraphNodeKind;
+  /** Dimmed / non-tradable because reality made the branch impossible (e.g. 0–0 after a goal). */
+  impossible?: boolean;
+}
+
+/** Price jump keyed to a TxLINE event — the trade-tape primitive. */
+export interface PriceJump {
+  id: string;
+  fixtureId: string;
+  marketId: string;
+  marketTitle: string;
+  outcome: string;
+  from: number;
+  to: number;
+  eventLabel: string;
+  minute: number;
+  ts: number;
 }
 
 /** Same-game parlay: product of independent LMSR legs, settles when all legs settle. */

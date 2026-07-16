@@ -31,6 +31,7 @@ export async function GET(
   return NextResponse.json({
     fixture: fixtureDTO(store, fixture),
     markets: store.marketsForFixture(fixture.fixtureId).map((m) => marketDTO(store, m)),
+    priceJumps: store.priceJumpsFor(fixture.fixtureId),
     timeline,
     hasReplay: !!seed,
     replay: store.replayState(),

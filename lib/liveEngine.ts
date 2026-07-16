@@ -242,8 +242,82 @@ export const TRIGGERS: TriggerRule[] = [
       return "no";
     },
   },
+  // ── Recursive / streaming chain markets (Living Market Graph) ────────────
+  {
+    name: "next_goal",
+    banner: () => "WHO SCORES NEXT?",
+    question: "Home side scores the next goal?",
+    outcomes: { yes: "Home", no: "Away / none" },
+    windowSec: 600,
+    prior: 0.52,
+    // Opens on every goal — the previous next_goal locks first in the same turn.
+    shouldOpen: (ev) => ev.action === "goal" && ev.statusId < 5,
+    shouldLock: (ev, m) =>
+      ev.seq > (m.micro?.openedSeq ?? 0) &&
+      (ev.action === "goal" || isPeriodEnd(ev) || timedOut(ev, m, 600)),
+    resolve: (ev, m) => {
+      if (ev.action !== "goal" || !withinWindow(ev, m, 600)) return "no";
+      return ev.participant === 1 ? "yes" : "no";
+    },
+  },
+  {
+    name: "next_corner",
+    banner: () => "NEXT CORNER",
+    question: "Home wins the next corner?",
+    outcomes: { yes: "Home", no: "Away" },
+    windowSec: 480,
+    prior: 0.5,
+    // Spawn after a corner resolves (new corner action while prior next_corner may lock).
+    shouldOpen: (ev) => ev.action === "corner" && ev.statusId < 5,
+    shouldLock: (ev, m) =>
+      ev.seq > (m.micro?.openedSeq ?? 0) &&
+      (ev.action === "corner" || isPeriodEnd(ev) || timedOut(ev, m, 480)),
+    resolve: (ev, m) => {
+      if (ev.action !== "corner" || !withinWindow(ev, m, 480)) return "no";
+      return ev.participant === 1 ? "yes" : "no";
+    },
+  },
+  {
+    name: "red_card_reaction",
+    banner: (side) => (side ? `RED CARD — ${side.toUpperCase()}` : "RED CARD"),
+    question: "Opponent scores before full time?",
+    outcomes: { yes: "They score", no: "Hold firm" },
+    windowSec: 900,
+    prior: 0.55,
+    shouldOpen: (ev, ctx) => {
+      if (ev.statusId >= 5) return false;
+      if (ev.action === "red_card" || ev.action === "sending_off") return ev.participant !== 0;
+      const prev = ctx.recent[0];
+      if (!prev) return false;
+      const rh = (ev.stats[5] ?? 0) > (prev.stats[5] ?? 0);
+      const ra = (ev.stats[6] ?? 0) > (prev.stats[6] ?? 0);
+      return rh || ra;
+    },
+    shouldLock: (ev, m) => {
+      const carded = m.micro?.participant ?? 0;
+      const oppKey = carded === 1 ? 2 : carded === 2 ? 1 : 0;
+      if (oppKey && (ev.stats[oppKey] ?? 0) > (m.micro?.baselineStats[oppKey] ?? 0)) return true;
+      return isPeriodEnd(ev) || timedOut(ev, m, 900);
+    },
+    resolve: (ev, m) => {
+      const carded = m.micro?.participant ?? 0;
+      const oppKey = carded === 1 ? 2 : carded === 2 ? 1 : 0;
+      if (!oppKey) return "no";
+      return (ev.stats[oppKey] ?? 0) > (m.micro?.baselineStats[oppKey] ?? 0) ? "yes" : "no";
+    },
+  },
 ];
 
 export function triggerByName(name: string): TriggerRule | undefined {
   return TRIGGERS.find((t) => t.name === name);
+}
+
+/** Infer red-carded side from a frame (action participant or red-stat delta). */
+export function redCardSide(ev: MatchEvent, recent: MatchEvent[]): 0 | 1 | 2 {
+  if (ev.participant === 1 || ev.participant === 2) return ev.participant;
+  const prev = recent[0];
+  if (!prev) return 0;
+  if ((ev.stats[5] ?? 0) > (prev.stats[5] ?? 0)) return 1;
+  if ((ev.stats[6] ?? 0) > (prev.stats[6] ?? 0)) return 2;
+  return 0;
 }
