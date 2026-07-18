@@ -21,7 +21,7 @@ export function MarketCard({
   const { wallet, connected, connect } = useWallet();
   const [selected, setSelected] = useState<string | null>(null);
   const [amount, setAmount] = useState<number>(25);
-  const [quote, setQuote] = useState<{ shares: number; cost: number; avgPrice: number } | null>(null);
+  const [quote, setQuote] = useState<{ shares: number; cost: number; avgPrice: number; revision: number; priceImpact: number; expiresAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -44,18 +44,19 @@ export function MarketCard({
     let cancelled = false;
     const t = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/trade?marketId=${market.marketId}&outcome=${selected}&amount=${amount}`,
-          { cache: "no-store" },
-        );
+        const res = await fetch("/api/trades/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ marketId: market.marketId, wallet, outcome: selected, side: "buy", amount }),
+        });
         const j = await res.json();
-        if (!cancelled && res.ok) setQuote({ shares: j.shares, cost: j.cost, avgPrice: j.avgPrice });
+        if (!cancelled && res.ok) setQuote(j);
       } catch {
         /* ignore */
       }
     }, 180);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [selected, amount, market.marketId, market.tradable]);
+  }, [selected, amount, market.marketId, market.tradable, market.revision, wallet]);
 
   function labelFor(id: string) {
     if (id === "void") return "Voided — stakes refunded";
@@ -63,11 +64,12 @@ export function MarketCard({
   }
 
   async function buy() {
-    if (!wallet || !selected) return;
+    if (!wallet || !selected || !quote) return;
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const r = await postJson<{ shares: number }>("/api/trade", {
+      const r = await postJson<{ shares: number }>("/api/trades", {
         marketId: market.marketId, wallet, outcome: selected, side: "buy", amount,
+        expectedRevision: quote.revision, clientOrderId: crypto.randomUUID(),
       });
       setMsg(`Bought ${r.shares.toFixed(1)} ${labelFor(selected)} shares`);
       setSelected(null);
@@ -80,8 +82,12 @@ export function MarketCard({
     if (!wallet) return;
     setBusy(true); setErr(null);
     try {
-      const r = await postJson<{ cost: number }>("/api/trade", {
+      const sellQuote = await postJson<{ revision: number }>("/api/trades/quote", {
         marketId: market.marketId, wallet, outcome, side: "sell", shares,
+      });
+      const r = await postJson<{ cost: number }>("/api/trades", {
+        marketId: market.marketId, wallet, outcome, side: "sell", shares,
+        expectedRevision: sellQuote.revision, clientOrderId: crypto.randomUUID(),
       });
       setMsg(`Sold — received ${formatUsdc(Math.abs(r.cost))} mUSDC`);
     } catch (e: any) {
@@ -206,9 +212,11 @@ export function MarketCard({
             )}
           </div>
           {quote && (
-            <div className="mt-2 flex items-center justify-between text-xs text-chalk/50">
+            <div className="mt-2 grid grid-cols-2 gap-1 text-xs text-chalk/50">
               <span>≈ {quote.shares.toFixed(1)} shares @ avg {formatCents(quote.avgPrice)}</span>
-              <span>payout if win: <span className="text-grass-300">{formatUsdc(Math.round(quote.shares * 1_000_000))} mUSDC</span></span>
+              <span className="text-right">impact {(quote.priceImpact * 100).toFixed(2)}¢</span>
+              <span>quote revision {quote.revision}</span>
+              <span className="text-right">redeems: <span className="text-grass-300">{formatUsdc(Math.round(quote.shares * 1_000_000))}</span></span>
             </div>
           )}
         </div>

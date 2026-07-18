@@ -108,7 +108,7 @@ export interface PricePoint {
 }
 
 /** Where opening LMSR probabilities came from. */
-export type PricingSource = "stableprice" | "model_prior" | "neutral" | "synthetic_seed";
+export type PricingSource = "stableprice" | "model_prior" | "neutral" | "news_adjusted" | "synthetic_seed";
 
 /**
  * A normalized TxLINE score event — the single input to the live micro-market
@@ -173,6 +173,8 @@ export interface Market {
   liquidityDepth: number;
   /** @deprecated Use tradedVolume. Kept as alias of tradedVolume for DTOs. */
   volume: number;
+  /** Monotonic optimistic-concurrency revision; advances once per fill. */
+  revision?: number;
   priceHistory: PricePoint[]; // sampled for sparklines / 24h change
   pricingSource?: PricingSource;
   /** Latest TxLINE StablePrice consensus (display-only reference, not LMSR). */

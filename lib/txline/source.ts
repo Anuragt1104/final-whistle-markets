@@ -24,6 +24,8 @@ export interface NormalizedFixture {
   awayTeamId: number;
   awayTeam: string;
   kickoffTime: number; // unix seconds
+  /** Canonical fixture-level mapping reused when score frames omit the flag. */
+  participant1IsHome: boolean;
 }
 
 export interface ProofResult {

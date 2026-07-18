@@ -156,3 +156,13 @@ button { font:inherit; }
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 @media(hover:none){.market-node:hover{transform:translate(-50%,-50%)}.market-node-selected:hover{transform:translate(-50%,-50%) scale(1.08)}}
+
+.intelligence-strip{display:grid;grid-template-columns:1.4fr repeat(5,1fr);min-height:47px;border:1px solid rgba(0,229,255,.18);border-top:0;background:linear-gradient(90deg,rgba(0,229,255,.05),transparent)}
+.intelligence-strip>div{padding:8px 11px;border-right:1px solid rgba(255,255,255,.07);min-width:0}.intelligence-strip small,.intelligence-strip strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.intelligence-strip small{font:6px "JetBrains Mono";color:#617071}.intelligence-strip strong{margin-top:3px;font:600 11px "Barlow Condensed";color:var(--cyan);text-transform:uppercase}
+@media(max-width:760px){.intelligence-strip{display:flex;overflow-x:auto}.intelligence-strip>div{min-width:105px}}
+
+/* Unbounded market DAG viewport */
+.graph-tools{display:flex;align-items:center;gap:5px;font:8px "JetBrains Mono";color:#778078}.graph-tools button{height:27px;padding:0 9px;border:1px solid #303931;background:#0b100c;color:var(--chalk);font:8px "JetBrains Mono"}.graph-tools button:hover{border-color:var(--live);color:var(--live)}
+.living-graph{touch-action:none;cursor:grab}.living-graph:active{cursor:grabbing}.graph-canvas{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}.graph-canvas .graph-paths{inset:auto;pointer-events:none}
+.graph-root-node,.graph-archive-node{position:absolute;width:130px;min-height:70px;transform:translate(-50%,-50%);display:flex;flex-direction:column;justify-content:center;padding:10px;border:1px solid var(--cyan);background:#071011;color:var(--cyan);z-index:2;text-align:left}.graph-root-node small,.graph-archive-node small{font:7px "JetBrains Mono"}.graph-root-node strong{font:600 17px "Barlow Condensed"}.graph-archive-node{border-color:#4c554d;color:#929a93}.graph-archive-node strong{font:600 30px "Barlow Condensed";line-height:1}.graph-archive-node span{font:7px "JetBrains Mono"}
+@media(max-width:760px){.graph-tools span{display:none}.graph-tools button{padding:0 7px}.graph-canvas .market-node{width:108px}.graph-root-node,.graph-archive-node{width:105px}}

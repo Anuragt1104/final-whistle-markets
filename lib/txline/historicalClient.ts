@@ -47,6 +47,7 @@ export class HistoricalReplaySource implements TxlineSource {
         awayTeamId: (c as any).awayTeamId ?? 0,
         awayTeam: c.awayTeam,
         kickoffTime: c.kickoffTime,
+        participant1IsHome: c.referenceOdds?.participant1IsHome ?? true,
       },
     ];
   }

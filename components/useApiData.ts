@@ -15,7 +15,7 @@ interface ApiResult<T> {
  * changes. Pass `path = null` to skip fetching (e.g. waiting on a wallet).
  */
 export function useApiData<T>(path: string | null): ApiResult<T> {
-  const { version } = useLive();
+  const { event } = useLive();
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(!!path);
@@ -48,8 +48,32 @@ export function useApiData<T>(path: string | null): ApiResult<T> {
   useEffect(() => {
     run();
     return () => abortRef.current?.abort();
-    // re-run on path and on every live version bump
-  }, [run, version]);
+  }, [run]);
+
+  useEffect(() => {
+    if (!event || !path) return;
+    const patch = event.patch;
+    setData((current: any) => {
+      if (!current) return current;
+      if (path === "/api/fixtures" && patch.fixture) {
+        return {
+          ...current,
+          source: patch.source ?? current.source,
+          fixtures: (current.fixtures ?? []).map((fixture: any) => fixture.fixtureId === event.fixtureId
+            ? { ...fixture, ...patch.fixture, markets: patch.markets ?? fixture.markets }
+            : fixture),
+        };
+      }
+      if (path.startsWith("/api/fixtures/") && patch.fixture && current.fixture?.fixtureId === event.fixtureId) {
+        const markets = patch.markets
+          ?? (patch.market ? (current.markets ?? []).map((market: any) => market.marketId === patch.market?.marketId ? patch.market : market) : current.markets);
+        return { ...current, fixture: { ...current.fixture, ...patch.fixture }, markets, curator: patch.curator ?? current.curator, news: patch.news ?? current.news };
+      }
+      if (path === "/api/demo" && patch.replay) return { ...current, demo: patch.replay };
+      return current;
+    });
+    if (event.topic === "trade" && (path.startsWith("/api/positions") || path.startsWith("/api/portfolio"))) void run();
+  }, [event, path, run]);
 
   return { data, error, loading, refetch: run };
 }

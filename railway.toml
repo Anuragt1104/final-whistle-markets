@@ -8,3 +8,6 @@ restartPolicyMaxRetries = 10
 healthcheckPath = "/api/health"
 healthcheckTimeout = 100
 numReplicas = 1
+
+[deploy.multiRegionConfig]
+"asia-southeast1-eqsg3a" = { numReplicas = 1 }

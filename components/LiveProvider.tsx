@@ -1,53 +1,54 @@
 "use client";
 
-// One shared SSE connection to /api/stream. Exposes the current store `version`
-// and replay state via context. Components re-fetch their data whenever the
-// version changes — keeping every surface live without per-component sockets.
-
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import type { ReplayStateDTO } from "@/lib/dto";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import type { ExchangeEventDTO, ReplayStateDTO, SourceStatusDTO } from "@/lib/dto";
 
 interface LiveState {
-  version: number;
+  revision: number;
+  runtimeId: string;
   replay: ReplayStateDTO | null;
+  source: SourceStatusDTO | null;
   connected: boolean;
+  event: ExchangeEventDTO | null;
 }
 
-const LiveCtx = createContext<LiveState>({ version: 0, replay: null, connected: false });
+const initial: LiveState = { revision: 0, runtimeId: "live", replay: null, source: null, connected: false, event: null };
+const LiveCtx = createContext<LiveState>(initial);
 
 export function LiveProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<LiveState>({ version: 0, replay: null, connected: false });
-  const esRef = useRef<EventSource | null>(null);
+  const [state, setState] = useState<LiveState>(initial);
+  const lastEventId = useRef(0);
 
   useEffect(() => {
     const es = new EventSource("/api/stream");
-    esRef.current = es;
-    es.addEventListener("open", () => setState((s) => ({ ...s, connected: true })));
-    es.addEventListener("state", (e) => {
+    es.addEventListener("open", () => setState((current) => ({ ...current, connected: true })));
+    es.addEventListener("snapshot", (raw) => {
       try {
-        const data = JSON.parse((e as MessageEvent).data);
-        setState((s) => ({ version: data.version ?? s.version, replay: data.replay ?? s.replay, connected: true }));
-      } catch {
-        /* ignore malformed */
-      }
+        const data = JSON.parse((raw as MessageEvent).data);
+        setState((current) => ({ ...current, ...data, connected: true }));
+      } catch { /* malformed snapshot */ }
     });
-    es.addEventListener("error", () => setState((s) => ({ ...s, connected: false })));
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
+    es.addEventListener("exchange", (raw) => {
+      try {
+        const event = JSON.parse((raw as MessageEvent).data) as ExchangeEventDTO;
+        if (event.eventId <= lastEventId.current) return;
+        lastEventId.current = event.eventId;
+        setState((current) => ({
+          ...current,
+          revision: event.revision,
+          runtimeId: event.runtimeId,
+          replay: event.patch.replay ?? current.replay,
+          source: event.patch.source ?? current.source,
+          connected: true,
+          event,
+        }));
+      } catch { /* malformed event */ }
+    });
+    es.addEventListener("error", () => setState((current) => ({ ...current, connected: false })));
+    return () => es.close();
   }, []);
 
   return <LiveCtx.Provider value={state}>{children}</LiveCtx.Provider>;
 }
 
-export function useLive(): LiveState {
-  return useContext(LiveCtx);
-}
+export function useLive() { return useContext(LiveCtx); }

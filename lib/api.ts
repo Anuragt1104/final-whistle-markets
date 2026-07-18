@@ -42,6 +42,7 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     outcomes: m.outcomes,
     prices,
     volume: m.tradedVolume ?? m.volume,
+    revision: m.revision ?? 0,
     liquidityDepth: m.liquidityDepth ?? m.b,
     pricingSource: m.pricingSource,
     referencePrices: m.referencePrices,

@@ -10,6 +10,7 @@ import type {
   Predicate,
   SettlementReceipt,
 } from "./types";
+import type { CuratorDecision, NewsSignal } from "./marketCurator";
 
 export type FixtureCategory = "upcoming" | "live" | "finished";
 
@@ -21,6 +22,7 @@ export interface MarketSummaryDTO {
   outcomes: Outcome[];
   prices: Record<string, number>; // outcome id -> price in [0,1]
   volume: number;
+  revision: number;
   liquidityDepth: number;
   pricingSource?: string;
   referencePrices?: Record<string, number>;
@@ -226,4 +228,25 @@ export interface SourceStatusDTO {
   liveError: string | null;
   /** True when the real-time TxLINE scores SSE stream is connected. */
   streamConnected: boolean;
+}
+
+export interface ExchangeEventDTO {
+  eventId: number;
+  runtimeId: string;
+  topic: "scoreboard" | "market" | "graph" | "trade" | "replay" | "proof" | "source" | "state";
+  fixtureId?: string;
+  marketId?: string;
+  walletId?: string;
+  seq?: number;
+  revision: number;
+  occurredAt: number;
+  patch: {
+    fixture?: Omit<FixtureDTO, "markets">;
+    markets?: MarketDTO[];
+    market?: MarketDTO;
+    replay?: ReplayStateDTO;
+    source?: SourceStatusDTO;
+    curator?: CuratorDecision | null;
+    news?: NewsSignal[];
+  };
 }

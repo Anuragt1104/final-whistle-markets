@@ -1,54 +1,77 @@
-import { getStore } from "@/lib/store";
+import { getEventHub, type ExchangeEvent } from "@/lib/liveEvents";
+import { fixtureDTO, marketDTO, sourceStatusDTO } from "@/lib/api";
+import { REPLAY_SESSION_COOKIE, getRuntimeRegistry, readCookie } from "@/lib/runtime";
+import type { Store } from "@/lib/store";
+import { getNewsMonitor } from "@/lib/newsSignals";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-// On Vercel the SSE response is capped at the function's max duration; the
-// client EventSource reconnects transparently when the stream ends.
 export const maxDuration = 300;
 
-// Server-Sent Events: pushes a small {version, replay} payload whenever the
-// store mutates (position entered, replay tick, settlement…). Clients re-fetch
-// the resources they care about when the version changes.
-export async function GET() {
-  const store = getStore();
-  const encoder = new TextEncoder();
+function wireEvent(store: Store, event: ExchangeEvent) {
+  const patch: Record<string, unknown> = {};
+  if (event.fixtureId) {
+    const fixture = store.getFixture(event.fixtureId);
+    if (fixture) {
+      const full = fixtureDTO(store, fixture);
+      const { markets: _markets, ...fixtureState } = full;
+      patch.fixture = fixtureState;
+      patch.curator = store.curatorDecisionFor(event.fixtureId) ?? null;
+      patch.news = getNewsMonitor().signalsForFixture(fixture).slice(0, 5);
+      if (event.topic === "graph") patch.markets = store.marketsForFixture(event.fixtureId).map((market) => marketDTO(store, market));
+    }
+  }
+  if (event.marketId) {
+    const market = store.getMarket(event.marketId);
+    if (market) patch.market = marketDTO(store, market);
+  }
+  if (event.topic === "replay") patch.replay = store.judgeDemoState();
+  if (event.topic === "source") patch.source = sourceStatusDTO(store);
+  return { ...event, patch };
+}
 
+export async function GET(req: Request) {
+  const registry = getRuntimeRegistry();
+  await registry.live.ensureLive();
+  const replay = registry.getReplay(readCookie(req, REPLAY_SESSION_COOKIE));
+  const runtimeId = replay?.runtimeId ?? "live";
+  const store = replay?.store ?? registry.live;
+  const hub = getEventHub();
+  const encoder = new TextEncoder();
+  const lastEventId = Number(req.headers.get("last-event-id") ?? 0);
   let cleanup: (() => void) | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
-      store.trackBrowserSse(1);
-      const send = (event: string, data: unknown) => {
+      const send = (eventName: string, data: unknown, id?: number) => {
         if (closed) return;
         try {
-          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-        } catch {
-          closed = true;
-        }
+          const prefix = id ? `id: ${id}\n` : "";
+          controller.enqueue(encoder.encode(`${prefix}event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch { closed = true; }
       };
-
-      // Initial snapshot.
-      send("state", { version: store.version, replay: store.replayState() });
-
-      const unsubscribe = store.subscribe((version) => {
-        send("state", { version, replay: store.replayState() });
+      store.trackBrowserSse(1);
+      send("snapshot", {
+        runtimeId,
+        revision: hub.latestRevision(runtimeId),
+        replay: replay?.state() ?? null,
+        source: sourceStatusDTO(store),
       });
-
-      const heartbeat = setInterval(() => {
-        send("heartbeat", { ts: Date.now() });
-      }, 15000);
-
+      const unsubscribe = hub.subscribe(runtimeId, (event) => send("exchange", wireEvent(store, event), event.eventId));
+      if (lastEventId > 0) {
+        for (const event of hub.since(runtimeId, lastEventId)) send("exchange", wireEvent(store, event), event.eventId);
+      }
+      const heartbeat = setInterval(() => send("heartbeat", { ts: Date.now(), runtimeId }), 15_000);
       cleanup = () => {
+        if (closed) return;
         closed = true;
         clearInterval(heartbeat);
         unsubscribe();
         store.trackBrowserSse(-1);
       };
     },
-    cancel() {
-      if (cleanup) cleanup();
-    },
+    cancel() { cleanup?.(); },
   });
 
   return new Response(stream, {

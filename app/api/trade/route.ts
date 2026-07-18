@@ -1,64 +1,58 @@
 import { NextResponse } from "next/server";
-import { getStore } from "@/lib/store";
-import { USDC_UNIT } from "@/lib/config";
+import { getExchangeRepository } from "@/lib/exchangeRepository";
+import { DEMO_IDENTITY_COOKIE, REPLAY_SESSION_COOKIE, demoIdentity, getRuntimeRegistry, readCookie } from "@/lib/runtime";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// Buy or sell outcome shares against the market's LMSR AMM.
-//   buy:  { marketId, wallet, outcome, side: "buy",  amount }   amount = whole mUSDC to spend
-//   sell: { marketId, wallet, outcome, side: "sell", shares }   shares  = shares to sell
-export async function POST(req: Request) {
-  const store = getStore();
-  let body: any;
+function target(req: Request, marketId: string) {
+  return getRuntimeRegistry().resolveMarket(readCookie(req, REPLAY_SESSION_COOKIE), marketId);
+}
+
+/** Compatibility quote wrapper. New clients use POST /api/trades/quote. */
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const marketId = url.searchParams.get("marketId") ?? "";
+  const outcome = url.searchParams.get("outcome") ?? "";
+  const amount = Number(url.searchParams.get("amount"));
+  const identity = demoIdentity(readCookie(req, DEMO_IDENTITY_COOKIE));
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const { marketId, wallet, outcome, side } = body ?? {};
-  if (!marketId || !wallet || !outcome) {
-    return NextResponse.json({ error: "marketId, wallet and outcome are required" }, { status: 400 });
-  }
-  try {
-    if (side === "sell") {
-      const shares = Number(body?.shares);
-      if (!Number.isFinite(shares) || shares <= 0) {
-        return NextResponse.json({ error: "shares must be positive" }, { status: 400 });
-      }
-      const res = store.sell(marketId, wallet, outcome, shares);
-      return NextResponse.json({ ok: true, side: "sell", ...res });
-    }
-    const amount = Number(body?.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "amount must be positive" }, { status: 400 });
-    }
-    const res = store.buy(marketId, wallet, outcome, amount);
-    return NextResponse.json({ ok: true, side: "buy", ...res });
-  } catch (e: any) {
-    return NextResponse.json({ error: e?.message ?? "Trade failed" }, { status: 409 });
+    await getRuntimeRegistry().live.ensureLive();
+    const runtime = target(req, marketId);
+    const quote = await getExchangeRepository().quote(runtime.store, runtime.runtimeId, { marketId, outcome, amount, walletId: identity, side: "buy" });
+    const response = NextResponse.json(quote);
+    response.cookies.set(DEMO_IDENTITY_COOKIE, identity, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 30 * 24 * 60 * 60 });
+    return response;
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Quote failed" }, { status: 409 });
   }
 }
 
-// Preview a buy without executing: ?marketId=&outcome=&amount=
-export async function GET(req: Request) {
-  const store = getStore();
-  const url = new URL(req.url);
-  const marketId = url.searchParams.get("marketId");
-  const outcome = url.searchParams.get("outcome");
-  const amount = Number(url.searchParams.get("amount"));
-  if (!marketId || !outcome || !Number.isFinite(amount) || amount <= 0) {
-    return NextResponse.json({ error: "marketId, outcome and amount required" }, { status: 400 });
-  }
+/** Compatibility execution wrapper. It still uses repository idempotency and locking. */
+export async function POST(req: Request) {
+  const body = await req.json().catch(() => null) as Record<string, unknown> | null;
+  const marketId = String(body?.marketId ?? "");
+  const outcome = String(body?.outcome ?? "");
+  if (!marketId || !outcome) return NextResponse.json({ error: "marketId and outcome are required" }, { status: 400 });
+  const identity = demoIdentity(readCookie(req, DEMO_IDENTITY_COOKIE), String(body?.wallet ?? "") || null);
   try {
-    const q = store.quoteBuy(marketId, outcome, amount);
-    return NextResponse.json({
-      shares: q.shares,
-      cost: Math.round(q.cost * USDC_UNIT),
-      avgPrice: q.avgPrice,
-      pricesAfter: q.pricesAfter,
+    await getRuntimeRegistry().live.ensureLive();
+    const runtime = target(req, marketId);
+    const repository = getExchangeRepository();
+    const command = {
+      marketId, outcome, walletId: identity, side: body?.side === "sell" ? "sell" as const : "buy" as const,
+      amount: body?.amount === undefined ? undefined : Number(body.amount),
+      shares: body?.shares === undefined ? undefined : Number(body.shares),
+    };
+    const quote = await repository.quote(runtime.store, runtime.runtimeId, command);
+    const fill = await repository.execute(runtime.store, runtime.runtimeId, {
+      ...command, expectedRevision: quote.revision,
+      clientOrderId: String(body?.clientOrderId ?? crypto.randomUUID()),
     });
-  } catch (e: any) {
-    return NextResponse.json({ error: e?.message ?? "Quote failed" }, { status: 409 });
+    const response = NextResponse.json({ ok: true, ...fill });
+    response.cookies.set(DEMO_IDENTITY_COOKIE, identity, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 30 * 24 * 60 * 60 });
+    return response;
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Trade failed" }, { status: 409 });
   }
 }

@@ -6,6 +6,7 @@ import { useApiData } from "@/components/useApiData";
 import { ReplayVault } from "@/components/ReplayVault";
 import { countdown, formatVolume } from "@/lib/format";
 import type { FixtureDTO, SourceStatusDTO } from "@/lib/dto";
+import { isCurrentChannelFixture, orderFixtures, selectFeaturedFixture } from "@/lib/fixtureSelection";
 
 interface FixturesResponse {
   fixtures: FixtureDTO[];
@@ -18,14 +19,11 @@ function resultMarket(fixture: FixtureDTO) {
 
 export default function LobbyPage() {
   const { data, loading, error } = useApiData<FixturesResponse>("/api/fixtures");
-  const fixtures = useMemo(() => (data?.fixtures ?? []).slice().sort((a, b) => {
-    const order = { live: 0, upcoming: 1, finished: 2 };
-    return order[a.category] - order[b.category] || a.kickoffTime - b.kickoffTime;
-  }), [data]);
-  const featured = fixtures.find((fixture) => fixture.category === "live") ?? fixtures.find((fixture) => fixture.category === "upcoming") ?? fixtures[0];
+  const fixtures = useMemo(() => orderFixtures(data?.fixtures ?? []), [data]);
+  const featured = selectFeaturedFixture(fixtures);
   const market = featured ? resultMarket(featured) : undefined;
   const channelFixtures = useMemo(() => {
-    const active = fixtures.filter((fixture) => fixture.category !== "finished");
+    const active = fixtures.filter((fixture) => fixture.category !== "finished" && isCurrentChannelFixture(fixture));
     const replayIds = new Set(["18192996", "18202701", "18193785", "18222446"]);
     const replayFinals = fixtures.filter((fixture) => replayIds.has(fixture.fixtureId));
     const otherFinals = fixtures.filter((fixture) => fixture.category === "finished" && !replayIds.has(fixture.fixtureId)).slice(-2);

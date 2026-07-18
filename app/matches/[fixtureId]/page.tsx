@@ -12,6 +12,7 @@ import { TrustRail } from "@/components/TrustRail";
 import { ReplayControls } from "@/components/ReplayControls";
 import { countdown } from "@/lib/format";
 import type { FixtureDTO, MarketDTO, PositionDTO, ReplayStateDTO } from "@/lib/dto";
+import type { CuratorDecision, NewsSignal } from "@/lib/marketCurator";
 
 interface MatchResponse {
   fixture: FixtureDTO;
@@ -19,6 +20,8 @@ interface MatchResponse {
   timeline: TimelineEvent[];
   hasReplay: boolean;
   replay: ReplayStateDTO;
+  curator: CuratorDecision | null;
+  news: NewsSignal[];
 }
 
 export default function MatchPage() {
@@ -63,9 +66,18 @@ export default function MatchPage() {
 
       {data.hasReplay && fixture.txlineSource === "replay" && <ReplayControls fixtureId={fixture.fixtureId} replay={data.replay} />}
 
+      <section className="intelligence-strip" aria-label="Market curator status">
+        <div><small>CURATOR</small><strong>{data.curator ? data.curator.context.phase.replaceAll("_", " ") : "ARMED / AWAITING EVENT"}</strong></div>
+        <div><small>INTENSITY</small><strong>{data.curator ? Math.round(data.curator.context.intensity * 100) : 0}</strong></div>
+        <div><small>TENSION</small><strong>{data.curator ? Math.round(data.curator.context.tension * 100) : 0}</strong></div>
+        <div><small>FEED COVERAGE</small><strong>{data.curator ? `${Math.round(data.curator.context.resolvability * 100)}%` : "WAITING"}</strong></div>
+        <div><small>FRONTIER</small><strong>{data.curator ? `${data.curator.openNow.length} OPEN / ${data.curator.upcoming.length} WATCH` : "0 OPEN"}</strong></div>
+        <div title={data.news.map((item) => `${item.source}: ${item.title}`).join("\n")}><small>NEWS SIGNALS</small><strong>{data.news.length ? `${data.news.length} VERIFIED LINKS` : "NONE / NO EFFECT"}</strong></div>
+      </section>
+
       <div className="match-grid">
         <EventRail events={data.timeline} />
-        <LivingGraph markets={data.markets} selectedId={selected?.marketId ?? null} onSelect={select} />
+        <LivingGraph fixtureId={fixture.fixtureId} markets={data.markets} selectedId={selected?.marketId ?? null} onSelect={select} />
         <TradeDock market={selected} positions={positions.filter((position) => position.marketId === selected?.marketId)} balance={portfolio?.balance} onClose={() => setSelectedId(null)} />
       </div>
 

@@ -46,7 +46,13 @@ export function listDemoCassettes(): DemoCassetteSummary[] {
     homeTeam: c.homeTeam,
     awayTeam: c.awayTeam,
     finalScore: c.finalScore,
-    durationMinutes: Math.max(1, Math.ceil(c.events.length / 4)),
+    durationMinutes: Math.max(1, Math.ceil(c.events.slice(1).reduce((total, event, index) => {
+      const previous = c.events[index];
+      const timestampDelta = event.tsMs - previous.tsMs;
+      const clockDelta = (event.clockSec - previous.clockSec) * 1000;
+      const raw = timestampDelta > 0 && timestampDelta <= 5 * 60_000 ? timestampDelta : clockDelta > 0 ? clockDelta : 250;
+      return total + Math.max(100, Math.min(10_000, raw));
+    }, 0) / 60_000)),
     eventCount: c.events.length,
     highlights: highlightsFor(c),
     capturedAt: c.provenance.capturedAt,

@@ -106,6 +106,7 @@ function num(v: any): number {
 
 export class LiveTxlineSource implements TxlineSource {
   readonly mode = "live" as const;
+  private participant1IsHome = new Map<string, boolean>();
   private jwt?: string;
 
   constructor(private cfg: LiveConfig) {
@@ -155,7 +156,8 @@ export class LiveTxlineSource implements TxlineSource {
       const rows = (await res.json()) as any[];
       if (!Array.isArray(rows)) continue;
       for (const r of rows) {
-        const p1Home = !!r.Participant1IsHome;
+        if (typeof r.Participant1IsHome !== "boolean") continue;
+        const p1Home = r.Participant1IsHome;
         const f: NormalizedFixture = {
           fixtureId: String(r.FixtureId),
           competitionId: num(r.CompetitionId),
@@ -165,7 +167,9 @@ export class LiveTxlineSource implements TxlineSource {
           awayTeamId: p1Home ? num(r.Participant2Id) : num(r.Participant1Id),
           awayTeam: p1Home ? String(r.Participant2) : String(r.Participant1),
           kickoffTime: Math.floor(num(r.StartTime) / 1000), // ms -> s
+          participant1IsHome: p1Home,
         };
+        this.participant1IsHome.set(f.fixtureId, p1Home);
         byId.set(f.fixtureId, f);
       }
     }
@@ -187,7 +191,9 @@ export class LiveTxlineSource implements TxlineSource {
     const sorted = events.slice().sort((a, b) => num(b.Seq) - num(a.Seq));
     const latestWithStats = sorted.find((e) => e.Stats && typeof e.Stats === "object") ?? sorted[0];
     const stats = latestWithStats.Stats ?? {};
-    const p1Home = !!latestWithStats.Participant1IsHome;
+    const observedMapping = sorted.find((event) => typeof event.Participant1IsHome === "boolean")?.Participant1IsHome;
+    const p1Home = typeof observedMapping === "boolean" ? observedMapping : this.participant1IsHome.get(fixtureId);
+    if (typeof p1Home !== "boolean") return null;
 
     // Composite keys 1..8 (period 0). Odd = participant1, even = participant2.
     const g = (p1Key: number, p2Key: number) => ({
@@ -359,9 +365,11 @@ export class LiveTxlineSource implements TxlineSource {
       if (!res.ok) return null;
       const raw = (await res.json()) as any[];
       if (!Array.isArray(raw) || raw.length === 0) {
+        const mapping = this.participant1IsHome.get(fixtureId);
+        if (typeof mapping !== "boolean") return null;
         return {
           fixtureId,
-          participant1IsHome: true,
+          participant1IsHome: mapping,
           matchResult: { home: 1 / 3, draw: 1 / 3, away: 1 / 3 },
           over25: { over: 0.5, under: 0.5 },
           source: "neutral",
@@ -395,7 +403,9 @@ export class LiveTxlineSource implements TxlineSource {
             String(r.MarketParameters ?? "").includes("2.5"),
         );
       // Fixture-level home flag if present on any row.
-      const p1Home = raw.some((r) => r.Participant1IsHome === false) ? false : true;
+      const explicit = raw.find((r) => typeof r.Participant1IsHome === "boolean")?.Participant1IsHome;
+      const p1Home = typeof explicit === "boolean" ? explicit : this.participant1IsHome.get(fixtureId);
+      if (typeof p1Home !== "boolean") return null;
       let matchResult: { home: number; draw: number; away: number } | undefined;
       if (oneX2) {
         const pct = parsePct(oneX2);

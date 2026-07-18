@@ -5,15 +5,14 @@ const nextConfig = {
   // server process. `output: 'standalone'` makes self-hosting (Docker / Render
   // / Railway / Fly) straightforward — see README "Deploy".
   output: 'standalone',
+  allowedDevOrigins: ['127.0.0.1'],
   // Keep Solana/Anchor off client bundles — settle CPI runs on Node only.
-  experimental: {
-    serverComponentsExternalPackages: [
-      '@coral-xyz/anchor',
-      '@solana/web3.js',
-      '@solana/spl-token',
-      'bn.js',
-    ],
-  },
+  serverExternalPackages: [
+    '@coral-xyz/anchor',
+    '@solana/web3.js',
+    '@solana/spl-token',
+    'bn.js',
+  ],
 };
 
 export default nextConfig;

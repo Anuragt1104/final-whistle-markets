@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { postJson, useApiData } from "./useApiData";
 
 export interface ReplayCassetteSummary {
@@ -17,7 +16,6 @@ export interface ReplayCassetteSummary {
 }
 
 export function ReplayVault({ compact = false }: { compact?: boolean }) {
-  const router = useRouter();
   const { data } = useApiData<{ cassettes: ReplayCassetteSummary[]; demo: { fixtureId: string | null } }>("/api/demo");
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +25,7 @@ export function ReplayVault({ compact = false }: { compact?: boolean }) {
     setError(null);
     try {
       await postJson("/api/demo", { action: "start", fixtureId });
-      router.push(`/matches/${fixtureId}`);
+      window.location.assign(`/matches/${fixtureId}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Replay could not be loaded");
       setLoading(null);
