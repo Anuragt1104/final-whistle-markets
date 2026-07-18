@@ -14,14 +14,20 @@ import type { MerkleNode } from "@/lib/types";
 import type { ReceiptDTO } from "@/lib/dto";
 
 const VALIDATION_LABEL: Record<string, string> = {
-  verified_offchain: "Verified · off-chain proof check",
-  verified_onchain: "Verified · on-chain validateStat",
+  replay_merkle_ok: "Replay · local Merkle check",
+  live_proof_fetched: "TxLINE proof fetched · not CPI-verified",
+  onchain_cpi_ok: "On-chain · validateStat CPI ok",
+  verified_offchain: "Off-chain proof check",
+  verified_onchain: "On-chain validateStat",
   failed: "Verification failed",
   proof_unavailable: "Proof unavailable",
   unverified: "Unverified",
 };
 const VALIDATION_TONE: Record<string, string> = {
-  verified_offchain: "bg-grass-500/15 text-grass-300 border-grass-500/30",
+  replay_merkle_ok: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+  live_proof_fetched: "bg-whistle/15 text-whistle border-whistle/30",
+  onchain_cpi_ok: "bg-grass-500/15 text-grass-300 border-grass-500/30",
+  verified_offchain: "bg-sky-500/15 text-sky-300 border-sky-500/30",
   verified_onchain: "bg-grass-500/15 text-grass-300 border-grass-500/30",
   failed: "bg-red-500/15 text-red-300 border-red-500/30",
   proof_unavailable: "bg-orange-500/15 text-orange-300 border-orange-500/30",
@@ -70,12 +76,12 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
               <span
                 className={clsx(
                   "chip border",
-                  VALIDATION_TONE[receipt.validationStatus] ?? VALIDATION_TONE.unverified,
+                  VALIDATION_TONE[receipt.verificationState ?? receipt.validationStatus] ??
+                    VALIDATION_TONE.unverified,
                 )}
               >
-                {receipt.proofSource === "live"
-                  ? "TxLINE proof · anchored on-chain"
-                  : VALIDATION_LABEL[receipt.validationStatus] ?? receipt.validationStatus}
+                {VALIDATION_LABEL[receipt.verificationState ?? receipt.validationStatus] ??
+                  receipt.validationStatus}
               </span>
             </div>
           </div>
@@ -111,9 +117,9 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           <Field label="Proof source">
             {receipt.proofSource === "live" ? "TxLINE live API" : "TxLINE-shaped replay"}
           </Field>
-          <Field label="Batch root anchored on-chain?">
+          <Field label="Batch root from Txoracle API?">
             {receipt.rootAnchored ? (
-              <span className="text-grass-300">Yes — Txoracle daily root</span>
+              <span className="text-grass-300">Yes — API root (not the same as CPI success)</span>
             ) : (
               <span className="text-whistle">No — app-generated (replay mode)</span>
             )}
@@ -163,16 +169,30 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
           // Live proofs use TxLINE's internal hashing; the authoritative check is
           // the on-chain Txoracle root, not an off-chain re-hash here.
           <div className="mt-3 space-y-2">
-            <div className="rounded-lg border border-grass-500/20 bg-grass-500/5 px-3 py-2">
+            <div
+              className={clsx(
+                "rounded-lg border px-3 py-2",
+                (receipt.verificationState ?? receipt.validationStatus) === "onchain_cpi_ok"
+                  ? "border-grass-500/20 bg-grass-500/5"
+                  : "border-whistle/20 bg-whistle/5",
+              )}
+            >
               <div className="flex items-start gap-2">
-                <span className="text-grass-400">✓</span>
+                <span>
+                  {(receipt.verificationState ?? receipt.validationStatus) === "onchain_cpi_ok"
+                    ? "✓"
+                    : "·"}
+                </span>
                 <div className="text-sm">
-                  <div className="font-medium">Live TxLINE proof — anchored on-chain</div>
+                  <div className="font-medium">
+                    {(receipt.verificationState ?? receipt.validationStatus) === "onchain_cpi_ok"
+                      ? "On-chain CPI validated this settlement"
+                      : "TxLINE proof fetched — CPI not confirmed"}
+                  </div>
                   <p className="mt-0.5 text-xs text-chalk/50">
-                    Fetched from the authenticated TxLINE endpoint; the batch root is committed
-                    on-chain by the Txoracle program. The authoritative cryptographic check is the
-                    on-chain <span className="mono">validateStat</span> instruction (used in on-chain
-                    settlement mode).
+                    A live proof means the payload came from TxLINE. Only{" "}
+                    <span className="mono">onchain_cpi_ok</span> means{" "}
+                    <span className="mono">validateStat</span> succeeded in a real Solana tx.
                   </p>
                 </div>
               </div>
@@ -192,28 +212,29 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
       <Section title="On-chain settlement">
         <div className="grid gap-2 sm:grid-cols-2">
           <Field label="validateStat / settle_market tx">
-            {receipt.settlementTx && receipt.validationStatus === "verified_onchain" ? (
+            {(receipt.verificationState === "onchain_cpi_ok" ||
+              receipt.validationStatus === "onchain_cpi_ok") &&
+            receipt.settlementTx ? (
               <a
                 className="break-all text-sky-300 underline decoration-sky-300/30 hover:decoration-sky-300"
-                href={`https://explorer.solana.com/tx/${receipt.settlementTx}?cluster=devnet`}
+                href={
+                  receipt.explorerUrl ??
+                  `https://explorer.solana.com/tx/${receipt.settlementTx}?cluster=devnet`
+                }
                 target="_blank"
                 rel="noreferrer"
               >
                 {receipt.settlementTx.slice(0, 20)}…explorer
               </a>
-            ) : receipt.settlementTx ? (
-              <Mono>{receipt.settlementTx}</Mono>
             ) : (
-              <span className="text-chalk/40">off-chain verify (demo mode)</span>
+              <span className="text-chalk/40">No on-chain settlement tx</span>
             )}
           </Field>
           <Field label="Settlement mode">
             <span className="text-chalk/80">
-              {receipt.validationStatus === "verified_onchain"
+              {receipt.verificationState === "onchain_cpi_ok"
                 ? "Trustless CPI into Txoracle validate_stat"
-                : receipt.validationStatus === "verified_offchain"
-                  ? "Off-chain Merkle verify + mock ledger"
-                  : receipt.validationStatus}
+                : "Application ledger settle (proof fetched / Merkle-checked)"}
             </span>
           </Field>
         </div>

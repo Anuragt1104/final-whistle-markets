@@ -1,14 +1,14 @@
 import type { Metadata } from "next";
-import { Anton, Archivo } from "next/font/google";
+import "@fontsource/barlow-condensed/400.css";
+import "@fontsource/barlow-condensed/600.css";
+import "@fontsource/barlow-condensed/700.css";
+import "@fontsource/inter-tight/400.css";
+import "@fontsource/inter-tight/600.css";
+import "@fontsource/jetbrains-mono/400.css";
 import "./globals.css";
 import { WalletProvider } from "@/components/WalletProvider";
 import { LiveProvider } from "@/components/LiveProvider";
-import { Nav } from "@/components/Nav";
-
-// Broadcast-poster display face for scorelines and exchange banners…
-const display = Anton({ weight: "400", subsets: ["latin"], variable: "--font-display" });
-// …and a sporty grotesque for everything else.
-const body = Archivo({ subsets: ["latin"], variable: "--font-body" });
+import { BroadcastShell } from "@/components/BroadcastShell";
 
 export const metadata: Metadata = {
   title: "Final Whistle — high-frequency sports exchange",
@@ -18,16 +18,11 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${display.variable} ${body.variable}`}>
+    <html lang="en">
       <body className="min-h-screen font-sans">
         <LiveProvider>
           <WalletProvider>
-            <Nav />
-            <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
-            <footer className="mx-auto max-w-6xl px-4 py-10 text-center text-xs text-muted/60">
-              Demo only · not real-money wagering · mock or Solana-devnet collateral · LMSR trades
-              off-chain · settlement proofs via TxLINE · on-chain CPI when SETTLEMENT_MODE=on_chain
-            </footer>
+            <BroadcastShell>{children}</BroadcastShell>
           </WalletProvider>
         </LiveProvider>
       </body>

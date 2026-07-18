@@ -64,6 +64,13 @@ export default function WhistleboardPage() {
 
   return (
     <div className="space-y-6">
+      <div className="rounded-lg border border-whistle/30 bg-whistle/10 px-3 py-2 text-sm text-whistle">
+        Experimental — not on the judged path. Use{" "}
+        <Link href="/demo" className="underline">
+          Judge Demo
+        </Link>
+        .
+      </div>
       <section className="card overflow-hidden">
         <div className="bg-gradient-to-br from-night-700/50 to-transparent p-5">
           <h1 className="display text-3xl leading-none">

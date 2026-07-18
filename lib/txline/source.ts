@@ -32,7 +32,7 @@ export interface ProofResult {
   mainRoot: string;
   /** True when `mainRoot` is a real Txoracle on-chain root (live mode). */
   anchored: boolean;
-  source: "replay" | "live";
+  source: "replay" | "live" | "historical";
   /** The endpoint/source string recorded on the receipt. */
   endpoint: string;
 }
@@ -63,12 +63,14 @@ export interface ScoreState {
   lastSeq: number;
   /** True when in-play score events exist (match has kicked off). */
   started: boolean;
-  /** True when a full-time StatusId was observed in the event stream. */
+  /** True when a full-time StatusId / game_finalised / period 100 was observed. */
   statusFinal: boolean;
   /** Timestamp (ms) of the most recent score event, 0 if unknown. */
   lastEventTs: number;
   /** True when the latest event reports a running match clock. */
   clockRunning: boolean;
+  finalPeriod?: number;
+  finalitySource?: "status_5" | "game_finalised" | "period_100";
 }
 
 /** Handle returned by streamEvents; call to close the stream permanently. */
@@ -81,6 +83,15 @@ export interface StreamHandlers {
   onStatus?: (status: string) => void;
 }
 
+export interface OddsSnapshot {
+  fixtureId: string;
+  participant1IsHome: boolean;
+  matchResult?: { home: number; draw: number; away: number };
+  over25?: { over: number; under: number };
+  source: "stableprice" | "model_prior" | "neutral";
+  raw: unknown[];
+}
+
 export interface TxlineSource {
   readonly mode: "replay" | "live";
   listFixtures(): Promise<NormalizedFixture[]>;
@@ -89,5 +100,9 @@ export interface TxlineSource {
   getStatValidation(args: StatValidationArgs): Promise<ProofResult>;
   /** Open the real-time scores SSE stream (all fixtures). Live source only. */
   streamEvents?(handlers: StreamHandlers): StreamStop;
+  /** Optional StablePrice / odds snapshot for LMSR seeding. */
+  getOddsSnapshot?(fixtureId: string): Promise<OddsSnapshot | null>;
+  /** Optional historical score events (cassette / historical endpoint). */
+  getHistoricalScores?(fixtureId: string): Promise<import("../types").MatchEvent[]>;
   status(): TxlineStatusInfo;
 }

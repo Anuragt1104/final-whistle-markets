@@ -18,6 +18,7 @@ export async function GET() {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
+      store.trackBrowserSse(1);
       const send = (event: string, data: unknown) => {
         if (closed) return;
         try {
@@ -42,6 +43,7 @@ export async function GET() {
         closed = true;
         clearInterval(heartbeat);
         unsubscribe();
+        store.trackBrowserSse(-1);
       };
     },
     cancel() {

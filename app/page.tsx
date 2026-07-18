@@ -1,12 +1,9 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
-import clsx from "clsx";
+import { useMemo } from "react";
 import { useApiData } from "@/components/useApiData";
-import { FixtureCard } from "@/components/FixtureCard";
-import { Spinner } from "@/components/ui";
+import { ReplayVault } from "@/components/ReplayVault";
 import { countdown, formatVolume } from "@/lib/format";
 import type { FixtureDTO, SourceStatusDTO } from "@/lib/dto";
 
@@ -15,155 +12,110 @@ interface FixturesResponse {
   source: SourceStatusDTO;
 }
 
-type Filter = "all" | "live" | "upcoming" | "finished";
-const TABS: { id: Filter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "live", label: "Live" },
-  { id: "upcoming", label: "Upcoming" },
-  { id: "finished", label: "Finished" },
-];
-
-const ORDER: Record<string, number> = { live: 0, upcoming: 1, finished: 2 };
+function resultMarket(fixture: FixtureDTO) {
+  return fixture.markets.find((market) => market.template === "match_result") ?? fixture.markets[0];
+}
 
 export default function LobbyPage() {
   const { data, loading, error } = useApiData<FixturesResponse>("/api/fixtures");
-  const [filter, setFilter] = useState<Filter>("all");
-
-  const fixtures = (data?.fixtures ?? [])
-    .slice()
-    .sort((a, b) =>
-      ORDER[a.category] !== ORDER[b.category]
-        ? ORDER[a.category] - ORDER[b.category]
-        : a.kickoffTime - b.kickoffTime,
-    );
-  const shown = filter === "all" ? fixtures : fixtures.filter((f) => f.category === filter);
-
-  const totalVol = fixtures.reduce((a, f) => a + f.totalVolume, 0);
-  const liveMatch = fixtures.find((f) => f.category === "live");
-  const nextUp = fixtures.find((f) => f.category === "upcoming");
-  const openMoments = fixtures.reduce(
-    (a, f) => a + f.markets.filter((m) => m.kind === "micro" && m.tradable).length,
-    0,
-  );
+  const fixtures = useMemo(() => (data?.fixtures ?? []).slice().sort((a, b) => {
+    const order = { live: 0, upcoming: 1, finished: 2 };
+    return order[a.category] - order[b.category] || a.kickoffTime - b.kickoffTime;
+  }), [data]);
+  const featured = fixtures.find((fixture) => fixture.category === "live") ?? fixtures.find((fixture) => fixture.category === "upcoming") ?? fixtures[0];
+  const market = featured ? resultMarket(featured) : undefined;
+  const channelFixtures = useMemo(() => {
+    const active = fixtures.filter((fixture) => fixture.category !== "finished");
+    const replayIds = new Set(["18192996", "18202701", "18193785", "18222446"]);
+    const replayFinals = fixtures.filter((fixture) => replayIds.has(fixture.fixtureId));
+    const otherFinals = fixtures.filter((fixture) => fixture.category === "finished" && !replayIds.has(fixture.fixtureId)).slice(-2);
+    return [...active, ...replayFinals, ...otherFinals].filter((fixture, index, list) => list.findIndex((item) => item.fixtureId === fixture.fixtureId) === index).slice(0, 8);
+  }, [fixtures]);
+  const totalVolume = fixtures.reduce((sum, fixture) => sum + fixture.totalVolume, 0);
+  const depth = fixtures.flatMap((fixture) => fixture.markets).reduce((sum, item) => sum + item.liquidityDepth, 0);
 
   return (
-    <div className="space-y-6">
-      {/* ── Broadcast hero: the match itself is the headline ── */}
-      <section className="card overflow-hidden">
-        <div className="relative bg-gradient-to-br from-night-700/60 via-night-800/30 to-transparent p-6">
-          {liveMatch ? (
-            <Link href={`/matches/${liveMatch.fixtureId}`} className="group block">
-              <div className="flex items-center gap-2">
-                <span className="chip bg-hot-400/15 text-hot-300 border border-hot-400/25">
-                  <span className="live-dot h-1.5 w-1.5 rounded-full bg-hot-400" /> LIVE {liveMatch.minute}'
-                </span>
-                {openMoments > 0 && (
-                  <span className="chip border border-board-500/30 bg-board-500/10 text-board-400 animate-board-flash">
-                    {openMoments} live node{openMoments > 1 ? "s" : ""} trading
-                  </span>
-                )}
-              </div>
-              <div className="display mt-3 flex flex-wrap items-baseline gap-x-4 text-4xl leading-none sm:text-6xl">
-                <span>{liveMatch.homeTeam}</span>
-                <span className="text-board-400">
-                  {liveMatch.score.home}–{liveMatch.score.away}
-                </span>
-                <span>{liveMatch.awayTeam}</span>
-              </div>
-              <p className="mt-3 max-w-2xl text-sm text-muted">
-                The living market graph is repricing on every TxLINE event. Buy and sell mid-play —
-                settle from a Merkle proof.{" "}
-                <span className="text-grass-400 group-hover:underline">Open the exchange →</span>
-              </p>
-            </Link>
-          ) : (
-            <>
-              <h1 className="display text-4xl leading-none sm:text-6xl">
-                Trade the <span className="text-board-400">living graph</span>
-              </h1>
-              <p className="mt-3 max-w-2xl text-sm text-muted">
-                High-frequency sports exchange for the World Cup. Markets spawn and settle as the
-                match unfolds — trade probabilities, exit mid-play for P&amp;L, unlock escrow via
-                trustless TxLINE CPI on Solana.{" "}
-                <span className="text-grass-400">Not a sportsbook. An exchange.</span>
-              </p>
-              {nextUp && (
-                <Link
-                  href={`/matches/${nextUp.fixtureId}`}
-                  className="mt-4 inline-flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 transition hover:border-white/20"
-                >
-                  <span className="label">Next kickoff</span>
-                  <span className="font-semibold">
-                    {nextUp.homeTeam} v {nextUp.awayTeam}
-                  </span>
-                  <span className="display text-xl text-board-400">{countdown(nextUp.kickoffTime)}</span>
-                </Link>
-              )}
-            </>
-          )}
+    <div className="lobby-command">
+      <div className="score-ribbon" aria-label="World Cup scoreboard">
+        <span className="ribbon-label">WORLD CUP / MARKET FEED</span>
+        <div className="ribbon-track">
+          {[...fixtures, ...fixtures].map((fixture, index) => (
+            <span key={`${fixture.fixtureId}-${index}`}>
+              <small>{fixture.category === "live" ? `${fixture.minute}' LIVE` : fixture.category.toUpperCase()}</small>
+              <b>{fixture.homeTeam}</b> {fixture.score.home}—{fixture.score.away} <b>{fixture.awayTeam}</b>
+            </span>
+          ))}
+          {!fixtures.length && <span><small>CHANNEL</small><b>SYNCING TXLINE FIXTURES</b></span>}
+        </div>
+      </div>
 
-          <div className="mt-5 flex flex-wrap gap-2 text-xs">
-            <Stat label="24h volume" value={formatVolume(totalVol)} />
-            <Stat label="Live now" value={String(fixtures.filter((f) => f.category === "live").length)} tone="text-hot-300" />
-            <Stat label="Markets" value={String(fixtures.reduce((a, f) => a + f.markets.length, 0))} />
-            {data?.source && (
-              <Stat label="Data" value={`TxLINE ${data.source.mode === "live" ? "live" : "replay"}`} />
-            )}
-            <Link href="/analytics" className="chip border border-white/10 bg-white/5 text-muted transition hover:border-white/25">
-              Exchange pulse →
-            </Link>
-            <Link href="/keeper" className="chip border border-grass-500/25 bg-grass-500/10 text-grass-300 transition hover:border-grass-500/50">
-              Keeper settle →
-            </Link>
-            <Link href="/verify" className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 transition hover:border-sky-500/50">
-              Proof lab →
+      {featured && market ? (
+        <section className="featured-channel">
+          <div className="featured-copy">
+            <div className="featured-state"><span /> {featured.category === "live" ? `LIVE / ${featured.minute}'` : `NEXT / ${countdown(featured.kickoffTime)}`}</div>
+            <span className="eyebrow">FEATURED EXCHANGE / {featured.competition}</span>
+            <h1><span>{featured.homeTeam}</span><b>{featured.score.home}</b><i>—</i><b>{featured.score.away}</b><span>{featured.awayTeam}</span></h1>
+            <p>One match. Every material event becomes a tradable branch. TxLINE consensus anchors the reference; the exchange price belongs to traders.</p>
+            <Link className="enter-exchange" href={`/matches/${featured.fixtureId}`}>
+              ENTER EXCHANGE <span>→</span>
             </Link>
           </div>
-        </div>
+          <div className="featured-market">
+            <header><span>REFERENCE / EXCHANGE</span><small>{market.pricingSource?.toUpperCase() ?? "MODEL PRIOR"}</small></header>
+            {market.outcomes.map((outcome) => {
+              const price = market.prices[outcome.id] ?? 0;
+              const reference = market.referencePrices?.[outcome.id];
+              return (
+                <div className="featured-price" key={outcome.id}>
+                  <span>{outcome.label}</span><strong>{Math.round(price * 100)}<i>¢</i></strong>
+                  <span className="price-bar"><i style={{ width: `${price * 100}%` }} /></span>
+                  <small>{reference === undefined ? "NO TXLINE MARKET" : `TXLINE ${Math.round(reference * 100)}¢`}</small>
+                </div>
+              );
+            })}
+            <footer><span>TRADED {formatVolume(market.volume)}</span><span>DEPTH {formatVolume(market.liquidityDepth)}</span></footer>
+          </div>
+          <div className="stadium-light stadium-light-a" /><div className="stadium-light stadium-light-b" />
+        </section>
+      ) : (
+        <section className="featured-channel featured-loading"><h1>{loading ? "TUNING THE LIVE CHANNEL" : "NO FIXTURE ON AIR"}</h1>{error && <p>{error}</p>}</section>
+      )}
+
+      <section className="exchange-readout">
+        <div><small>ACTUAL TRADED VOLUME</small><strong>{formatVolume(totalVolume)}</strong></div>
+        <div><small>LIQUIDITY DEPTH</small><strong>{formatVolume(depth)}</strong></div>
+        <div><small>UPSTREAM</small><strong>{data?.source.mode === "live" ? "TXLINE LIVE" : "REPLAY READY"}</strong></div>
+        <div><small>PROOF ROUTE</small><strong>TXORACLE / SOLANA</strong></div>
       </section>
 
-      {/* filter tabs */}
-      <div className="flex items-center justify-between">
-        <div className="flex gap-1 rounded-xl border border-white/10 bg-night-800/70 p-1">
-          {TABS.map((t) => {
-            const n = t.id === "all" ? fixtures.length : fixtures.filter((f) => f.category === t.id).length;
+      <section className="fixture-board">
+        <div className="section-rule"><div><span className="eyebrow">CHANNEL SELECTOR</span><h2>MATCH BOARD</h2></div><p>Compact prices are exchange mids. References remain display-only.</p></div>
+        <div className="fixture-rows">
+          {channelFixtures.map((fixture) => {
+            const rowMarket = resultMarket(fixture);
             return (
-              <button
-                key={t.id}
-                onClick={() => setFilter(t.id)}
-                className={clsx(
-                  "rounded-lg px-3 py-1.5 text-sm transition",
-                  filter === t.id ? "bg-white/10 text-chalk" : "text-muted hover:text-chalk",
-                )}
-              >
-                {t.label} <span className="text-muted/60">{n}</span>
-              </button>
+              <Link className="fixture-row" href={`/matches/${fixture.fixtureId}`} key={fixture.fixtureId}>
+                <span className={`fixture-state fixture-${fixture.category}`}>{fixture.category === "live" ? `${fixture.minute}'` : fixture.category}</span>
+                <span className="fixture-team"><b>{fixture.homeTeam}</b><small>v</small><b>{fixture.awayTeam}</b></span>
+                <span className="fixture-score">{fixture.score.home}—{fixture.score.away}</span>
+                <span className="fixture-prices">
+                  {(rowMarket?.outcomes ?? []).slice(0, 3).map((outcome) => <i key={outcome.id}><small>{outcome.label}</small>{Math.round((rowMarket?.prices[outcome.id] ?? 0) * 100)}¢</i>)}
+                </span>
+                <span className="fixture-volume"><small>TRADED</small>{formatVolume(fixture.totalVolume)}</span>
+                <span className="fixture-arrow">→</span>
+              </Link>
             );
           })}
         </div>
-        {loading && <Spinner />}
-      </div>
+      </section>
 
-      {error && <div className="card border-hot-400/20 bg-hot-400/5 p-4 text-sm text-hot-300">{error}</div>}
+      <ReplayVault />
 
-      <motion.div layout className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {shown.map((f, i) => (
-          <FixtureCard key={f.fixtureId} fixture={f} index={i} />
-        ))}
-      </motion.div>
-
-      {!loading && shown.length === 0 && (
-        <div className="card p-8 text-center text-sm text-muted">No {filter} fixtures right now.</div>
-      )}
+      <section className="provenance-strip">
+        <div><span>01</span><small>CONSENSUS</small><strong>STABLEPRICE</strong></div><i />
+        <div><span>02</span><small>EVENT TRUTH</small><strong>SCORE STREAM</strong></div><i />
+        <div><span>03</span><small>OUTCOME PROOF</small><strong>TXORACLE CPI</strong></div>
+      </section>
     </div>
-  );
-}
-
-function Stat({ label, value, tone }: { label: string; value: string; tone?: string }) {
-  return (
-    <span className="chip border border-white/10 bg-white/5">
-      <span className="text-muted">{label}</span>
-      <span className={clsx("font-semibold", tone ?? "text-chalk")}>{value}</span>
-    </span>
   );
 }

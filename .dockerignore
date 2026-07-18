@@ -1,0 +1,14 @@
+# Keep the Solana Anchor program out of the web image context.
+program
+node_modules
+.next
+.git
+.vercel
+.claude
+.design-sync
+.ds-sync
+ds-bundle
+.env*
+*.md
+.tsbuildinfo
+.DS_Store

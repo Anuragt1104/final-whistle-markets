@@ -264,11 +264,23 @@ export function MarketCard({
         </div>
       )}
 
-      {/* footer: volume */}
+      {/* footer: volume + pricing source */}
       <div className="mt-3 flex items-center justify-between border-t border-white/5 pt-2 text-[11px] text-chalk/40">
-        <span>Vol {formatVolume(market.volume)}</span>
+        <span>
+          Traded {formatVolume(market.volume)}
+          {market.pricingSource ? ` · ${market.pricingSource}` : ""}
+        </span>
         {!settled && !market.tradable && <span>trading closed</span>}
       </div>
+      {market.referencePrices && (
+        <p className="mt-1 text-[10px] text-chalk/35">
+          Consensus ref{" "}
+          {Object.entries(market.referencePrices)
+            .map(([k, v]) => `${k} ${(Number(v) * 100).toFixed(0)}¢`)
+            .join(" · ")}{" "}
+          (display only)
+        </p>
+      )}
 
       {msg && <p className="mt-2 text-xs text-grass-300">{msg}</p>}
       {err && <p className="mt-2 text-xs text-red-300">{err}</p>}

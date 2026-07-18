@@ -6,16 +6,23 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -H 0.0.0.0",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test:predicate": "tsx scripts/test-predicate.ts",
     "test:micro": "tsx scripts/test-micro.ts",
     "test:stream": "tsx scripts/test-stream.ts",
-    "seed:replay": "tsx scripts/print-replay.ts"
+    "seed:replay": "tsx scripts/print-replay.ts",
+    "capture:cassette": "tsx scripts/capture-cassette.ts",
+    "test:finality": "tsx scripts/test-finality.ts",
+    "test:judge": "tsx scripts/test-judge.ts",
+    "test:settlement": "tsx scripts/test-settlement.ts"
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
+    "@fontsource/barlow-condensed": "^5.2.8",
+    "@fontsource/inter-tight": "^5.2.7",
+    "@fontsource/jetbrains-mono": "^5.2.8",
     "@solana/spl-token": "^0.4.9",
     "@solana/web3.js": "^1.95.3",
     "bn.js": "^5.2.5",

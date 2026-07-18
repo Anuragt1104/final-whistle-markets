@@ -11,12 +11,10 @@ import { formatUsdc } from "@/lib/format";
 import type { SourceStatusDTO, PortfolioDTO } from "@/lib/dto";
 
 const LINKS = [
-  { href: "/", label: "Markets" },
-  { href: "/analytics", label: "Pulse" },
-  { href: "/portfolio", label: "Portfolio" },
-  { href: "/keeper", label: "Keeper" },
-  { href: "/receipts", label: "Proofs" },
-  { href: "/verify", label: "Verify" },
+  { href: "/", label: "Exchange" },
+  { href: "/demo", label: "Replay Vault" },
+  { href: "/portfolio", label: "Positions" },
+  { href: "/receipts", label: "Trust Console" },
 ];
 
 export function Nav() {
@@ -30,13 +28,14 @@ export function Nav() {
   const source = data?.source;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/5 bg-night-900/85 backdrop-blur">
-      <div className="mx-auto flex max-w-6xl items-center gap-4 px-4 py-3">
-        <Link href="/" className="flex items-center gap-2">
-          <span className="display text-xl leading-none text-board-400">FINAL WHISTLE</span>
+    <header className="command-nav">
+      <div className="command-nav-inner">
+        <Link href="/" className="command-brand">
+          <span>FW</span>
+          <div><strong>FINAL WHISTLE</strong><small>LIVE MARKET COMMAND</small></div>
         </Link>
 
-        <nav className="ml-4 hidden gap-1 sm:flex">
+        <nav className="desktop-command-links">
           {LINKS.map((l) => {
             const active = l.href === "/" ? pathname === "/" : pathname.startsWith(l.href);
             return (
@@ -44,8 +43,8 @@ export function Nav() {
                 key={l.href}
                 href={l.href}
                 className={clsx(
-                  "rounded-lg px-3 py-1.5 text-sm transition",
-                  active ? "bg-white/10 text-chalk" : "text-muted hover:text-chalk",
+                  "command-link",
+                  active && "command-link-active",
                 )}
               >
                 {l.label}
@@ -54,15 +53,15 @@ export function Nav() {
           })}
         </nav>
 
-        <div className="ml-auto flex items-center gap-3">
+        <div className="command-status">
           {source && (
-            <span className="chip hidden border border-white/10 bg-white/5 text-muted md:inline-flex" title={source.detail}>
-              <span className={clsx("h-1.5 w-1.5 rounded-full", connected ? "bg-grass-400 live-dot" : "bg-chalk/30")} />
-              TxLINE · {source.mode === "live" ? "Live" : "Replay"}
+            <span className="source-status" title={source.detail}>
+              <span className={clsx(connected && "status-live")} />
+              <small>TXLINE</small><strong>{source.mode === "live" ? "LIVE" : "REPLAY"}</strong>
             </span>
           )}
           {wallet && pf?.portfolio && (
-            <Link href="/portfolio" className="chip border border-grass-500/20 bg-grass-500/10 text-grass-300">
+            <Link href="/portfolio" className="nav-balance">
               {formatUsdc(pf.portfolio.balance)} mUSDC
             </Link>
           )}

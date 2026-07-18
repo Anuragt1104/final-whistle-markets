@@ -20,7 +20,10 @@ export interface MarketSummaryDTO {
   status: MarketStatus;
   outcomes: Outcome[];
   prices: Record<string, number>; // outcome id -> price in [0,1]
-  volume: number; // base units
+  volume: number;
+  liquidityDepth: number;
+  pricingSource?: string;
+  referencePrices?: Record<string, number>;
   change: Record<string, number>; // outcome id -> price delta since history start
   tradable: boolean;
   winningOutcome?: string;
@@ -77,6 +80,9 @@ export interface FixtureDTO {
   redCards: { home: number; away: number };
   txlineSource: "replay" | "live";
   lastSeq: number;
+  finalSeq?: number;
+  finalPeriod?: number;
+  finalitySource?: string;
   markets: MarketSummaryDTO[];
   totalVolume: number;
 }
