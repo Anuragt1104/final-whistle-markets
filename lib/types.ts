@@ -86,6 +86,12 @@ export interface Fixture {
   redCards: { home: number; away: number };
   // Latest TxLINE score-event sequence number observed for this fixture.
   lastSeq: number;
+  /** Sequence of the observed finalisation record (required for settlement). */
+  finalSeq?: number;
+  /** Score-record period at finality (legacy FT or TxLINE period 100). */
+  finalPeriod?: number;
+  /** How finality was observed. */
+  finalitySource?: "status_5" | "game_finalised" | "period_100" | "replay" | "synthetic";
   /**
    * Which side scored first, tracked from the live event/replay stream.
    * undefined = no goal seen yet OR order not observable (snapshot-only load
@@ -97,7 +103,12 @@ export interface Fixture {
 export interface PricePoint {
   t: number; // unix seconds
   p: Record<string, number>; // outcome id -> price in [0,1]
+  /** exchange = LMSR mid; reference = TxLINE StablePrice marker (display only). */
+  source?: "exchange" | "reference";
 }
+
+/** Where opening LMSR probabilities came from. */
+export type PricingSource = "stableprice" | "model_prior" | "neutral" | "news_adjusted" | "synthetic_seed";
 
 /**
  * A normalized TxLINE score event — the single input to the live micro-market
@@ -156,8 +167,18 @@ export interface Market {
   // LMSR automated market maker state (see lib/amm.ts).
   q: Record<string, number>; // share quantities per outcome
   b: number; // liquidity parameter
-  volume: number; // cumulative collateral traded, base units (6 decimals)
+  /** Real fills only (buy/sell). Prefer this over `volume` for analytics. */
+  tradedVolume: number;
+  /** Seeded book depth (synthetic opening liquidity) — not real trading. */
+  liquidityDepth: number;
+  /** @deprecated Use tradedVolume. Kept as alias of tradedVolume for DTOs. */
+  volume: number;
+  /** Monotonic optimistic-concurrency revision; advances once per fill. */
+  revision?: number;
   priceHistory: PricePoint[]; // sampled for sparklines / 24h change
+  pricingSource?: PricingSource;
+  /** Latest TxLINE StablePrice consensus (display-only reference, not LMSR). */
+  referencePrices?: Record<string, number>;
   escrowAddress: string; // PDA (real on-chain) or simulated address
   settlementReceiptId?: string;
   winningOutcome?: string;
@@ -321,12 +342,23 @@ export interface ScoresStatValidation {
   statProof2?: MerkleNode[];
 }
 
-export type ValidationStatus =
+/**
+ * Explicit verification state — never implies on-chain CPI success without a
+ * real explorer transaction. Legacy aliases map in dto/UI for old receipts.
+ */
+export type VerificationState =
   | "unverified"
-  | "verified_offchain"
-  | "verified_onchain"
+  | "replay_merkle_ok" // offline replay merkle folded locally
+  | "live_proof_fetched" // live TxLINE proof received; no CPI (or CPI soft-failed)
+  | "onchain_cpi_ok" // real settle + validateStat CPI succeeded
   | "failed"
   | "proof_unavailable";
+
+/** @deprecated Prefer VerificationState. Kept for DTO/UI aliases. */
+export type ValidationStatus =
+  | VerificationState
+  | "verified_offchain" // → replay_merkle_ok | live_proof_fetched
+  | "verified_onchain"; // → onchain_cpi_ok only when settlementTx is real
 
 export interface SettlementReceipt {
   receiptId: string;
@@ -339,13 +371,17 @@ export interface SettlementReceipt {
   finalStats: Record<string, number>; // human label -> value
   // Proof material
   txlineProofRef: string; // endpoint/source string
-  proofSource: "replay" | "live";
+  proofSource: "replay" | "live" | "historical";
   validation: ScoresStatValidation;
   merkleRoot: string; // hex of the main/daily root
-  rootAnchored: boolean; // true when root is a real on-chain Txoracle root
+  /** True only when mainRoot is a real Txoracle daily root (live/historical). */
+  rootAnchored: boolean;
+  verificationState: VerificationState;
+  /** @deprecated Alias of verificationState for older UI paths. */
   validationStatus: ValidationStatus;
-  validationTx?: string; // Solana tx of validateStat (on-chain mode)
-  settlementTx?: string; // Solana tx of settle_market (on-chain mode)
+  validationTx?: string; // Solana tx of validateStat (only when CPI ran)
+  settlementTx?: string; // Solana tx of settle_market (only when CPI ran)
+  explorerUrl?: string; // set only when settlementTx is a real signature
   winningOutcome: string;
   payoutSummary: {
     totalPool: number;
@@ -355,6 +391,33 @@ export interface SettlementReceipt {
   };
   createdAt: number;
   appVersion: string;
+}
+
+/** Condensed historical TxLINE cassette for Judge Mode. */
+export interface DemoCassette {
+  schemaVersion: number;
+  fixtureId: string;
+  homeTeam: string;
+  awayTeam: string;
+  competition: string;
+  competitionId: number;
+  kickoffTime: number;
+  finalScore: { home: number; away: number };
+  events: MatchEvent[];
+  referenceOdds?: {
+    matchResult?: { home: number; draw: number; away: number };
+    over25?: { over: number; under: number };
+    participant1IsHome?: boolean;
+    pricingSource?: PricingSource;
+    note?: string;
+  };
+  proofRefs?: Record<string, ScoresStatValidation>;
+  provenance: {
+    endpoints: string[];
+    capturedAt: string;
+    seqRange: { min: number; max: number };
+    rawStreamSha256: string;
+  };
 }
 
 export interface ReplayState {

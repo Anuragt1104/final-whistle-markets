@@ -41,7 +41,11 @@ export function marketSummary(store: Store, m: Market): MarketSummaryDTO {
     status: m.status,
     outcomes: m.outcomes,
     prices,
-    volume: m.volume,
+    volume: m.tradedVolume ?? m.volume,
+    revision: m.revision ?? 0,
+    liquidityDepth: m.liquidityDepth ?? m.b,
+    pricingSource: m.pricingSource,
+    referencePrices: m.referencePrices,
     change: priceChange(m, prices),
     tradable: store.isTradable(m),
     winningOutcome: m.winningOutcome,
@@ -103,8 +107,11 @@ export function fixtureDTO(store: Store, f: Fixture): FixtureDTO {
     redCards: f.redCards,
     txlineSource: f.txlineSource,
     lastSeq: f.lastSeq,
+    finalSeq: f.finalSeq,
+    finalPeriod: f.finalPeriod,
+    finalitySource: f.finalitySource,
     markets: markets.map((m) => marketSummary(store, m)),
-    totalVolume: markets.reduce((a, m) => a + m.volume, 0),
+    totalVolume: markets.reduce((a, m) => a + (m.tradedVolume ?? m.volume), 0),
   };
 }
 
@@ -215,7 +222,7 @@ function analyticsRow(store: Store, m: Market, f: Fixture): AnalyticsMarketRowDT
     kind: m.kind,
     template: m.template,
     status: m.status,
-    volume: m.volume,
+    volume: m.tradedVolume ?? m.volume,
     b: m.b,
     maxSubsidy: maxSubsidy(m.b, Math.max(2, m.outcomes.length)),
     outcomes: m.outcomes,
@@ -228,11 +235,26 @@ function analyticsRow(store: Store, m: Market, f: Fixture): AnalyticsMarketRowDT
 }
 
 export function analyticsDTO(store: Store): AnalyticsDTO {
-  const fixtures = store.listFixtures();
+  const fixtures = store
+    .listFixtures()
+    .filter((f) => f.fixtureId !== "tournament");
   const fixtureById = new Map(fixtures.map((f) => [f.fixtureId, f]));
-  const markets = store.listMarkets().filter((m) => fixtureById.has(m.fixtureId));
+  // Real exchange analytics only — exclude synthetic macro / tournament markets.
+  const markets = store
+    .listMarkets()
+    .filter(
+      (m) =>
+        fixtureById.has(m.fixtureId) &&
+        m.kind !== "macro" &&
+        m.fixtureId !== "tournament",
+    );
 
-  const rows = markets.map((m) => analyticsRow(store, m, fixtureById.get(m.fixtureId)!));
+  const rows = markets.map((m) => {
+    const row = analyticsRow(store, m, fixtureById.get(m.fixtureId)!);
+    // Count only real fills, never seeded liquidityDepth.
+    row.volume = m.tradedVolume ?? m.volume ?? 0;
+    return row;
+  });
 
   const unsettled = rows.filter((r) => r.status !== "settled");
   const totals = {

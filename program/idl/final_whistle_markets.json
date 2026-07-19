@@ -114,6 +114,121 @@
       "args": []
     },
     {
+      "name": "claim_verified",
+      "docs": [
+        "Claim a winning VerifiedMarket position's pro-rata share."
+      ],
+      "discriminator": [
+        139,
+        105,
+        154,
+        56,
+        75,
+        223,
+        87,
+        178
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  105,
+                  102,
+                  105,
+                  101,
+                  100,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "VerifiedMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "deposit",
       "docs": [
         "Deposit collateral on an outcome before lock. Re-depositing accumulates",
@@ -155,6 +270,135 @@
                 "kind": "account",
                 "path": "market.market_id",
                 "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "outcome",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "deposit_verified",
+      "docs": [
+        "Deposit collateral into a VerifiedMarket before lock."
+      ],
+      "discriminator": [
+        121,
+        166,
+        164,
+        129,
+        62,
+        224,
+        106,
+        49
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  105,
+                  102,
+                  105,
+                  101,
+                  100,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "VerifiedMarket"
               }
             ]
           }
@@ -332,6 +576,129 @@
       ]
     },
     {
+      "name": "initialize_verified_market",
+      "docs": [
+        "Create a verified market with immutable per-outcome settlement rules."
+      ],
+      "discriminator": [
+        91,
+        205,
+        158,
+        84,
+        92,
+        207,
+        66,
+        137
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  105,
+                  102,
+                  105,
+                  101,
+                  100,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "market_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "market_id",
+          "type": "u64"
+        },
+        {
+          "name": "fixture_id",
+          "type": "u64"
+        },
+        {
+          "name": "lock_time",
+          "type": "i64"
+        },
+        {
+          "name": "num_outcomes",
+          "type": "u8"
+        },
+        {
+          "name": "rules",
+          "type": {
+            "array": [
+              {
+                "defined": {
+                  "name": "OutcomeRule"
+                }
+              },
+              3
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "settle_market",
       "docs": [
         "Settle a market from the TxLINE score proof.",
@@ -399,6 +766,83 @@
           "type": "bytes"
         }
       ]
+    },
+    {
+      "name": "settle_verified_market",
+      "docs": [
+        "Settle a VerifiedMarket by proving the stored OutcomeRule for `outcome_index`.",
+        "",
+        "The keeper proposes which outcome won; this program does **not** trust that",
+        "index alone — it builds `validate_stat` from `rules[outcome_index]` and only",
+        "settles if the CPI succeeds. Non-authority keepers may call when the proof",
+        "validates."
+      ],
+      "discriminator": [
+        178,
+        117,
+        249,
+        224,
+        123,
+        175,
+        243,
+        148
+      ],
+      "accounts": [
+        {
+          "name": "keeper",
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  105,
+                  102,
+                  105,
+                  101,
+                  100,
+                  95,
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "VerifiedMarket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "txoracle_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "outcome_index",
+          "type": "u8"
+        },
+        {
+          "name": "payload",
+          "type": {
+            "defined": {
+              "name": "ValidationPayload"
+            }
+          }
+        }
+      ]
     }
   ],
   "accounts": [
@@ -426,6 +870,19 @@
         64,
         247,
         208
+      ]
+    },
+    {
+      "name": "VerifiedMarket",
+      "discriminator": [
+        69,
+        139,
+        115,
+        171,
+        211,
+        138,
+        143,
+        7
       ]
     }
   ],
@@ -480,6 +937,19 @@
         117,
         215,
         99
+      ]
+    },
+    {
+      "name": "VerifiedMarketInitialized",
+      "discriminator": [
+        168,
+        154,
+        69,
+        75,
+        141,
+        222,
+        248,
+        248
       ]
     }
   ],
@@ -563,6 +1033,31 @@
       "code": 6015,
       "name": "MissingProofAccounts",
       "msg": "Missing Txoracle proof accounts for trustless settlement"
+    },
+    {
+      "code": 6016,
+      "name": "FixtureMismatch",
+      "msg": "Proof fixture_id does not match market"
+    },
+    {
+      "code": 6017,
+      "name": "PeriodMismatch",
+      "msg": "Outcome rule period must be final (100)"
+    },
+    {
+      "code": 6018,
+      "name": "InvalidRule",
+      "msg": "Invalid outcome rule"
+    },
+    {
+      "code": 6019,
+      "name": "MissingStatB",
+      "msg": "Binary-op rule requires stat_b payload"
+    },
+    {
+      "code": 6020,
+      "name": "SerializeFailed",
+      "msg": "Failed to serialize validate_stat instruction"
     }
   ],
   "types": [
@@ -712,6 +1207,60 @@
       }
     },
     {
+      "name": "OutcomeRule",
+      "docs": [
+        "Immutable settlement rule for one outcome. The program builds `validate_stat`",
+        "from these fields so the keeper cannot invent a different predicate."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stat_key_a",
+            "docs": [
+              "Primary TxLINE stat key (e.g. home goals)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "stat_key_b",
+            "docs": [
+              "Secondary key for add/subtract; `0` = unused."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "required_period",
+            "docs": [
+              "Must be `PERIOD_FINAL` (100) for full-time markets."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "op",
+            "docs": [
+              "`0` = single, `1` = add, `2` = subtract."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "comparison",
+            "docs": [
+              "Maps to Txoracle Comparison: 0=GT, 1=LT, 2=EQ."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "threshold",
+            "docs": [
+              "Predicate threshold (cast to i32 for CPI)."
+            ],
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "Position",
       "type": {
         "kind": "struct",
@@ -739,6 +1288,270 @@
           {
             "name": "bump",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProofNode",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "is_right_sibling",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ScoresBatchSummary",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "fixture_id",
+            "type": "i64"
+          },
+          {
+            "name": "update_stats",
+            "type": {
+              "defined": {
+                "name": "ScoresUpdateStats"
+              }
+            }
+          },
+          {
+            "name": "events_sub_tree_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ScoresUpdateStats",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "update_count",
+            "type": "i32"
+          },
+          {
+            "name": "min_timestamp",
+            "type": "i64"
+          },
+          {
+            "name": "max_timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StatTermPayload",
+      "docs": [
+        "Stat leaf value + merkle path. Key and period are taken from OutcomeRule."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "value",
+            "type": "i32"
+          },
+          {
+            "name": "event_stat_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "stat_proof",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "ProofNode"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ValidationPayload",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "fixture_summary",
+            "type": {
+              "defined": {
+                "name": "ScoresBatchSummary"
+              }
+            }
+          },
+          {
+            "name": "fixture_proof",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "ProofNode"
+                }
+              }
+            }
+          },
+          {
+            "name": "main_tree_proof",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "ProofNode"
+                }
+              }
+            }
+          },
+          {
+            "name": "stat_a",
+            "type": {
+              "defined": {
+                "name": "StatTermPayload"
+              }
+            }
+          },
+          {
+            "name": "stat_b",
+            "type": {
+              "option": {
+                "defined": {
+                  "name": "StatTermPayload"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerifiedMarket",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "fixture_id",
+            "type": "u64"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "lock_time",
+            "type": "i64"
+          },
+          {
+            "name": "num_outcomes",
+            "type": "u8"
+          },
+          {
+            "name": "settled",
+            "type": "bool"
+          },
+          {
+            "name": "winning_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "total_pool",
+            "type": "u64"
+          },
+          {
+            "name": "pools",
+            "type": {
+              "array": [
+                "u64",
+                3
+              ]
+            }
+          },
+          {
+            "name": "rules",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "OutcomeRule"
+                  }
+                },
+                3
+              ]
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerifiedMarketInitialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "fixture_id",
+            "type": "u64"
+          },
+          {
+            "name": "lock_time",
+            "type": "i64"
           }
         ]
       }

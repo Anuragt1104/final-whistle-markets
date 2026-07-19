@@ -1,169 +1,105 @@
-"use client";
-
-import { useState } from "react";
 import Link from "next/link";
-import { motion } from "framer-motion";
-import clsx from "clsx";
-import { useApiData } from "@/components/useApiData";
-import { FixtureCard } from "@/components/FixtureCard";
-import { Spinner } from "@/components/ui";
-import { countdown, formatVolume } from "@/lib/format";
-import type { FixtureDTO, SourceStatusDTO } from "@/lib/dto";
 
-interface FixturesResponse {
-  fixtures: FixtureDTO[];
-  source: SourceStatusDTO;
-}
+const STORY = [
+  {
+    number: "01",
+    label: "THE MOMENT",
+    title: "TXLINE TELLS US WHAT HAPPENED",
+    copy: "Goals, cards, corners, VAR and finality arrive as observed, sequenced match truth—not operator opinion.",
+    tone: "live",
+  },
+  {
+    number: "02",
+    label: "THE PRICE",
+    title: "TRADERS DECIDE WHAT IT IS WORTH",
+    copy: "Every fill changes the shared LMSR book. Match events create context; they never manufacture volume or rewrite a position.",
+    tone: "chalk",
+  },
+  {
+    number: "03",
+    label: "THE ANSWER",
+    title: "PROOF RELEASES THE MONEY",
+    copy: "Observed finality unlocks a Merkle check. A valid proof settles; one changed stat breaks the chain at the exact failed stage.",
+    tone: "cyan",
+  },
+] as const;
 
-type Filter = "all" | "live" | "upcoming" | "finished";
-const TABS: { id: Filter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "live", label: "Live" },
-  { id: "upcoming", label: "Upcoming" },
-  { id: "finished", label: "Finished" },
-];
-
-const ORDER: Record<string, number> = { live: 0, upcoming: 1, finished: 2 };
-
-export default function LobbyPage() {
-  const { data, loading, error } = useApiData<FixturesResponse>("/api/fixtures");
-  const [filter, setFilter] = useState<Filter>("all");
-
-  const fixtures = (data?.fixtures ?? [])
-    .slice()
-    .sort((a, b) =>
-      ORDER[a.category] !== ORDER[b.category]
-        ? ORDER[a.category] - ORDER[b.category]
-        : a.kickoffTime - b.kickoffTime,
-    );
-  const shown = filter === "all" ? fixtures : fixtures.filter((f) => f.category === filter);
-
-  const totalVol = fixtures.reduce((a, f) => a + f.totalVolume, 0);
-  const liveMatch = fixtures.find((f) => f.category === "live");
-  const nextUp = fixtures.find((f) => f.category === "upcoming");
-  const openMoments = fixtures.reduce(
-    (a, f) => a + f.markets.filter((m) => m.kind === "micro" && m.tradable).length,
-    0,
-  );
-
+export default function LandingPage() {
   return (
-    <div className="space-y-6">
-      {/* ── Broadcast hero: the match itself is the headline ── */}
-      <section className="card overflow-hidden">
-        <div className="relative bg-gradient-to-br from-night-700/60 via-night-800/30 to-transparent p-6">
-          {liveMatch ? (
-            <Link href={`/matches/${liveMatch.fixtureId}`} className="group block">
-              <div className="flex items-center gap-2">
-                <span className="chip bg-hot-400/15 text-hot-300 border border-hot-400/25">
-                  <span className="live-dot h-1.5 w-1.5 rounded-full bg-hot-400" /> LIVE {liveMatch.minute}'
-                </span>
-                {openMoments > 0 && (
-                  <span className="chip border border-board-500/30 bg-board-500/10 text-board-400 animate-board-flash">
-                    {openMoments} live node{openMoments > 1 ? "s" : ""} trading
-                  </span>
-                )}
-              </div>
-              <div className="display mt-3 flex flex-wrap items-baseline gap-x-4 text-4xl leading-none sm:text-6xl">
-                <span>{liveMatch.homeTeam}</span>
-                <span className="text-board-400">
-                  {liveMatch.score.home}–{liveMatch.score.away}
-                </span>
-                <span>{liveMatch.awayTeam}</span>
-              </div>
-              <p className="mt-3 max-w-2xl text-sm text-muted">
-                The living market graph is repricing on every TxLINE event. Buy and sell mid-play —
-                settle from a Merkle proof.{" "}
-                <span className="text-grass-400 group-hover:underline">Open the exchange →</span>
-              </p>
-            </Link>
-          ) : (
-            <>
-              <h1 className="display text-4xl leading-none sm:text-6xl">
-                Trade the <span className="text-board-400">living graph</span>
-              </h1>
-              <p className="mt-3 max-w-2xl text-sm text-muted">
-                High-frequency sports exchange for the World Cup. Markets spawn and settle as the
-                match unfolds — trade probabilities, exit mid-play for P&amp;L, unlock escrow via
-                trustless TxLINE CPI on Solana.{" "}
-                <span className="text-grass-400">Not a sportsbook. An exchange.</span>
-              </p>
-              {nextUp && (
-                <Link
-                  href={`/matches/${nextUp.fixtureId}`}
-                  className="mt-4 inline-flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 transition hover:border-white/20"
-                >
-                  <span className="label">Next kickoff</span>
-                  <span className="font-semibold">
-                    {nextUp.homeTeam} v {nextUp.awayTeam}
-                  </span>
-                  <span className="display text-xl text-board-400">{countdown(nextUp.kickoffTime)}</span>
-                </Link>
-              )}
-            </>
-          )}
-
-          <div className="mt-5 flex flex-wrap gap-2 text-xs">
-            <Stat label="24h volume" value={formatVolume(totalVol)} />
-            <Stat label="Live now" value={String(fixtures.filter((f) => f.category === "live").length)} tone="text-hot-300" />
-            <Stat label="Markets" value={String(fixtures.reduce((a, f) => a + f.markets.length, 0))} />
-            {data?.source && (
-              <Stat label="Data" value={`TxLINE ${data.source.mode === "live" ? "live" : "replay"}`} />
-            )}
-            <Link href="/analytics" className="chip border border-white/10 bg-white/5 text-muted transition hover:border-white/25">
-              Exchange pulse →
-            </Link>
-            <Link href="/keeper" className="chip border border-grass-500/25 bg-grass-500/10 text-grass-300 transition hover:border-grass-500/50">
-              Keeper settle →
-            </Link>
-            <Link href="/verify" className="chip border border-sky-500/25 bg-sky-500/10 text-sky-300 transition hover:border-sky-500/50">
-              Proof lab →
-            </Link>
+    <div className="landing-command">
+      <section className="landing-hero">
+        <div className="landing-pitch" aria-hidden="true"><i /><i /><i /></div>
+        <div className="landing-hero-copy">
+          <div className="landing-kicker"><span /> TXLINE-POWERED / SHARED SPORTS EXCHANGE</div>
+          <h1>THE MATCH CREATES<br /><em>THE MARKET.</em></h1>
+          <p>Football asks a new question every second. Final Whistle turns the material moments into tradable markets, lets people discover the price together, and uses proof—not an operator—to settle the answer.</p>
+          <div className="landing-actions">
+            <Link className="landing-primary" href="/exchange">ENTER LIVE EXCHANGE <span>↗</span></Link>
+            <Link className="landing-secondary" href="/demo">WATCH A REAL REPLAY <span>→</span></Link>
           </div>
+          <div className="landing-truthline"><span>REAL MATCH EVENTS</span><i /><span>SHARED PRICES</span><i /><span>FALSIFIABLE SETTLEMENT</span></div>
+        </div>
+
+        <div className="landing-market-visual" role="img" aria-label="A match event branching into tradable markets and a proof gate">
+          <div className="landing-clock"><small>MATCH CLOCK</small><strong>90:00</strong><span>FINALITY AWAITS SEQUENCE</span></div>
+          <div className="landing-root"><small>OBSERVED EVENT</small><strong>GOAL</strong><span>SEQ → MARKET CONTEXT</span></div>
+          <div className="landing-branch landing-branch-a"><small>NEXT EVENT</small><strong>WHO SCORES NEXT?</strong><b>TRADERS SET PRICE</b></div>
+          <div className="landing-branch landing-branch-b"><small>MATCH RESULT</small><strong>LIVE OUTCOME</strong><b>SHARED LMSR BOOK</b></div>
+          <div className="landing-branch landing-branch-c"><small>PROOF GATE</small><strong>VALIDATE STAT</strong><b>TXORACLE CPI</b></div>
+          <svg viewBox="0 0 600 520" aria-hidden="true">
+            <path d="M120 260 C220 260 225 120 345 120" />
+            <path d="M120 260 C220 260 245 270 365 270" />
+            <path d="M120 260 C220 260 225 420 345 420" />
+          </svg>
+        </div>
+        <div className="landing-scan" aria-hidden="true" />
+      </section>
+
+      <section className="landing-manifesto">
+        <header><span>THE COMPLETE VALUE CHAIN</span><h2>FROM WHISTLE<br />TO WITHDRAWAL.</h2><p>One product makes TxLINE indispensable at every stage.</p></header>
+        <div className="landing-story-grid">
+          {STORY.map((item) => (
+            <article className={`landing-story landing-story-${item.tone}`} key={item.number}>
+              <span>{item.number}</span><small>{item.label}</small><h3>{item.title}</h3><p>{item.copy}</p>
+            </article>
+          ))}
         </div>
       </section>
 
-      {/* filter tabs */}
-      <div className="flex items-center justify-between">
-        <div className="flex gap-1 rounded-xl border border-white/10 bg-night-800/70 p-1">
-          {TABS.map((t) => {
-            const n = t.id === "all" ? fixtures.length : fixtures.filter((f) => f.category === t.id).length;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setFilter(t.id)}
-                className={clsx(
-                  "rounded-lg px-3 py-1.5 text-sm transition",
-                  filter === t.id ? "bg-white/10 text-chalk" : "text-muted hover:text-chalk",
-                )}
-              >
-                {t.label} <span className="text-muted/60">{n}</span>
-              </button>
-            );
-          })}
+      <section className="landing-demo-path">
+        <div className="landing-demo-copy">
+          <span className="eyebrow">NO KICKOFF REQUIRED</span>
+          <h2>REPLAY THE MOMENT.<br /><em>TRADE THE CONSEQUENCE.</em></h2>
+          <p>Enter a captured TxLINE match, buy a position, jump through goal, VAR, red card and penalty, then settle from the observed final sequence. Every replay is private. Every trade survives the story.</p>
+          <Link href="/demo">OPEN REPLAY VAULT <span>→</span></Link>
         </div>
-        {loading && <Spinner />}
-      </div>
+        <div className="landing-sequence" aria-label="Replay demonstration sequence">
+          <div><small>SEQ 338</small><strong>ENGLAND GOAL</strong><span>CONTEXT SHIFTS</span></div>
+          <i />
+          <div><small>SEQ 380</small><strong>VAR REVIEW</strong><span>MARKET FREEZES</span></div>
+          <i />
+          <div><small>SEQ 568</small><strong>RED CARD</strong><span>TENSION SPIKES</span></div>
+          <i />
+          <div><small>SEQ 1046</small><strong>GAME FINALISED</strong><span>PROOF READY</span></div>
+        </div>
+      </section>
 
-      {error && <div className="card border-hot-400/20 bg-hot-400/5 p-4 text-sm text-hot-300">{error}</div>}
+      <section className="landing-proof">
+        <div className="landing-proof-title"><span>THE FAILURE IS THE FEATURE</span><h2>TRUST ENDS<br />EXACTLY HERE.</h2></div>
+        <div className="landing-proof-chain">
+          <div className="proof-chain-ok"><small>01</small><strong>FINAL EVENT</strong><span>OBSERVED</span></div><i />
+          <div className="proof-chain-fail"><small>02</small><strong>PROVEN STATS</strong><span>+3 TAMPER</span></div><i />
+          <div className="proof-chain-stop"><small>03</small><strong>MERKLE PATH</strong><span>STOPPED</span></div><i />
+          <div className="proof-chain-stop"><small>04</small><strong>ESCROW</strong><span>LOCKED</span></div>
+        </div>
+        <p>Change one proven value and the chain fails before settlement. The receipt tells you where trust stopped—and never rewrites the stored evidence.</p>
+      </section>
 
-      <motion.div layout className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {shown.map((f, i) => (
-          <FixtureCard key={f.fixtureId} fixture={f} index={i} />
-        ))}
-      </motion.div>
-
-      {!loading && shown.length === 0 && (
-        <div className="card p-8 text-center text-sm text-muted">No {filter} fixtures right now.</div>
-      )}
+      <section className="landing-final-cta">
+        <span>FINAL WHISTLE / LIVE MARKET COMMAND</span>
+        <h2>TRADE THE CONSEQUENCE.<br /><em>SETTLE THE TRUTH.</em></h2>
+        <div><Link className="landing-primary" href="/exchange">OPEN THE MARKET <span>↗</span></Link><Link className="landing-secondary" href="/demo">RUN THE JUDGE STORY <span>→</span></Link></div>
+      </section>
     </div>
-  );
-}
-
-function Stat({ label, value, tone }: { label: string; value: string; tone?: string }) {
-  return (
-    <span className="chip border border-white/10 bg-white/5">
-      <span className="text-muted">{label}</span>
-      <span className={clsx("font-semibold", tone ?? "text-chalk")}>{value}</span>
-    </span>
   );
 }

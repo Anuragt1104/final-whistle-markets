@@ -11,7 +11,7 @@
 import { APP_VERSION, getConfig, USDC_UNIT } from "./config";
 import { prices as ammPrices, sharesForBudget, sellShares as ammSell } from "./amm";
 import { verifyValidation } from "./merkle";
-import { createCustomPropMarket, createMarketsForFixture, createMicroMarket } from "./markets";
+import { createCustomPropMarket, createMarketsForFixture, createMicroMarket, applyOddsToMarkets } from "./markets";
 import { createMacroMarkets } from "./macro";
 import { normalizeLiveFrame, normalizeReplayEvent, TRIGGERS, triggerByName, redCardSide } from "./liveEngine";
 import { resolve, VOID_OUTCOME, type CustomPropParams } from "./predicate";
@@ -26,8 +26,13 @@ import {
   streakMultiplier,
   type PlayerProfile,
 } from "./engagement";
-import { gameStateLabel, isFinalGameState, type StatSource } from "./stats";
+import { gameStateLabel, isFinalGameState, isFinalScoreEvent, finalitySourceOf, type StatSource } from "./stats";
 import { createTxlineSource, type TxlineSource, type NormalizedFixture, type ScoreState } from "./txline";
+import { getEventHub, type StoreChange } from "./liveEvents";
+import type { RuntimeId } from "./runtime";
+import { MarketCurator, type CuratorDecision } from "./marketCurator";
+import { getNewsMonitor } from "./newsSignals";
+import { getExchangeRepository } from "./exchangeRepository";
 import { getSeedFixture, SEED_FIXTURES, type ReplayEvent } from "./seed/fixtures";
 import type {
   Fixture,
@@ -59,16 +64,11 @@ function nowSec(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-function fakeSig(seed: string): string {
-  const chars = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+/** Non-explorer demo id for tips/parlays — never look like a Solana signature. */
+function demoId(seed: string): string {
   let h = 0;
   for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  let out = "";
-  for (let i = 0; i < 88; i++) {
-    h = (h * 1103515245 + 12345) >>> 0;
-    out += chars[h % chars.length];
-  }
-  return out;
+  return `demo:${h.toString(16)}:${seed.slice(0, 24)}`;
 }
 
 /** Run `fn` over items with bounded concurrency. */
@@ -98,7 +98,15 @@ export interface TradeResult {
   prices: Record<string, number>;
 }
 
-class Store {
+export interface ExchangeState {
+  markets: Market[];
+  positions: Position[];
+  accounts: WalletAccount[];
+  receipts: SettlementReceipt[];
+}
+
+export class Store {
+  runtimeId: RuntimeId = "live";
   bootTime = nowSec();
   source: TxlineSource;
   fixtures = new Map<string, Fixture>();
@@ -119,6 +127,8 @@ class Store {
   /** Event-keyed price jumps for the volatility / trade tape. */
   priceJumps: PriceJump[] = [];
   version = 0;
+  private eventBatchDepth = 0;
+  private eventBatchChanged = false;
   liveLoading = false;
   liveError: string | null = null;
   private subscribers = new Set<(v: number) => void>();
@@ -129,6 +139,21 @@ class Store {
   // Live SSE pump state (real-time event stream → ingestEvent).
   private streamStop: (() => void) | null = null;
   streamConnected = false;
+  /** Wall-clock of last upstream SSE frame (ms). */
+  upstreamLastEventAt = 0;
+  /** Active browser EventSource connections to /api/stream. */
+  browserSseClients = 0;
+  /** Replay Vault engine — exactly one historical cassette can be active. */
+  judgeDemo = {
+    active: false,
+    fixtureId: null as string | null,
+    playing: false,
+    speed: DEFAULT_SPEED,
+    cursor: 0,
+    totalEvents: 0,
+    ribbon: [] as string[],
+    timer: null as NodeJS.Timeout | null,
+  };
   // Cached Participant1IsHome per fixture (frames may omit it) + match-clock
   // estimate for the deadline sweep between events.
   private p1IsHome = new Map<string, boolean>();
@@ -136,6 +161,9 @@ class Store {
   // Short per-fixture history (most-recent first) so openers can read the play
   // (e.g. "was this free kick preceded by dangerous possession?").
   private recentEvents = new Map<string, MatchEvent[]>();
+  private curator = new MarketCurator();
+  private curatorDecisions = new Map<string, CuratorDecision>();
+  private lastGraphNode = new Map<string, string>();
 
   replay = {
     activeFixtureId: null as string | null,
@@ -147,14 +175,18 @@ class Store {
     timer: null as NodeJS.Timeout | null,
   };
 
-  constructor() {
+  constructor({ bootstrap = true }: { bootstrap?: boolean } = {}) {
     this.source = createTxlineSource(this.bootTime);
-    if (this.source.mode === "live") {
+    if (this.source.mode === "live" && bootstrap) {
       this.liveLoading = true;
       void this.ensureLive();
-    } else {
+    } else if (this.source.mode !== "live") {
       this.seed();
     }
+  }
+
+  setRuntimeId(runtimeId: RuntimeId) {
+    this.runtimeId = runtimeId;
   }
 
   // Lazy, awaitable live bootstrap. On serverless hosts the constructor's async
@@ -235,15 +267,28 @@ class Store {
       ageSec < Store.LIVE_WINDOW_SEC &&
       !s.statusFinal &&
       (s.clockRunning || eventFresh);
-    const finished = s.statusFinal || (ageSec >= 0 && !live);
+    const finished = s.statusFinal;
+    // Do not invent finality without an observed FT status — past kickoff with no
+    // live clock is "open/scheduled", not settlement-ready.
 
     f.gameState = finished ? 5 : live ? 2 : 1;
     f.gameStateLabel = gameStateLabel(f.gameState);
     f.status = finished ? "final" : live ? "live" : "open";
     f.minute = live ? s.minute : finished ? Math.max(s.minute, 90) : 0;
+    if (finished && s.lastSeq >= 1) {
+      f.finalSeq = s.lastSeq;
+      f.finalPeriod = s.finalPeriod ?? (s.statusFinal ? 100 : undefined);
+      f.finalitySource = s.finalitySource ?? "status_5";
+    }
     for (const m of this.marketsForFixture(fixtureId)) {
-      if (m.kind === "micro" || m.status === "settled") continue; // micros own their lifecycle
-      m.status = finished ? "settlement_ready" : live ? "live" : "open";
+      if (m.kind === "micro" || m.status === "settled") continue;
+      // Only settlement_ready when we have a real final sequence.
+      m.status =
+        finished && f.finalSeq && f.finalSeq >= 1
+          ? "settlement_ready"
+          : live
+            ? "live"
+            : "open";
     }
   }
 
@@ -259,14 +304,22 @@ class Store {
       for (const nf of selected) {
         if (this.fixtures.has(nf.fixtureId)) continue;
         const fixture = this.makeFixtureFromLive(nf);
+        this.p1IsHome.set(nf.fixtureId, nf.participant1IsHome);
         this.fixtures.set(fixture.fixtureId, fixture);
         const { markets } = createMarketsForFixture(fixture, this.bootTime);
         for (const m of markets) this.markets.set(m.marketId, m);
+        // Best-effort StablePrice seed (non-blocking for schedule).
+        void this.source.getOddsSnapshot?.(nf.fixtureId).then((odds) => {
+          if (!odds) return;
+          applyOddsToMarkets(markets, odds);
+          this.bump();
+        });
       }
       this.liveLoading = false;
       this.bump(); // schedule shows immediately; scores fill in next
 
       this.seedMacro();
+      getNewsMonitor().start(() => this.listFixtures().filter((fixture) => fixture.fixtureId !== "tournament"));
 
       // Fetch scores for started/finished fixtures (bounded concurrency).
       await mapLimit(scoredCandidates, 6, async (nf) => {
@@ -278,24 +331,15 @@ class Store {
         }
       });
 
-      // Fallback: a fixture whose kickoff has passed but returned no score
-      // coverage is treated as FINISHED, never live (live matches emit events).
-      const t = nowSec();
-      for (const f of this.fixtures.values()) {
-        if (f.gameState !== 1 || f.kickoffTime >= t) continue;
-        f.gameState = 5;
-        f.gameStateLabel = gameStateLabel(5);
-        f.status = "final";
-        f.minute = 90;
-        for (const m of this.marketsForFixture(f.fixtureId)) {
-          if (m.status === "settled") continue;
-          m.status = "settlement_ready";
-        }
-      }
-
+      // Past kickoff with no score coverage: leave as open/scheduled — do NOT
+      // invent finality or settlement_ready (TxLINE requires observed sequences).
       this.bump();
       this.startLivePoll();
-      this.startLivePump();
+      void getExchangeRepository().acquireIngestionLeadership().then((leader) => {
+        if (leader) this.startLivePump();
+      }).catch((error) => {
+        this.liveError = error instanceof Error ? error.message : "ingestion leader unavailable";
+      });
     } catch (e: any) {
       this.liveLoading = false;
       this.liveError = e?.message ?? String(e);
@@ -311,12 +355,17 @@ class Store {
     if (this.streamStop || !this.source.streamEvents) return;
     this.streamStop = this.source.streamEvents({
       onFrame: (raw) => {
+        this.upstreamLastEventAt = Date.now();
         const fixtureId = String(raw?.FixtureId ?? "");
         if (!this.fixtures.has(fixtureId)) return; // not a tracked fixture
         if (typeof raw?.Participant1IsHome === "boolean") {
           this.p1IsHome.set(fixtureId, raw.Participant1IsHome);
         }
-        const ev = normalizeLiveFrame(fixtureId, raw, this.p1IsHome.get(fixtureId) ?? true);
+        const mapping = typeof raw?.Participant1IsHome === "boolean"
+          ? raw.Participant1IsHome
+          : this.p1IsHome.get(fixtureId);
+        if (typeof mapping !== "boolean") return;
+        const ev = normalizeLiveFrame(fixtureId, raw, mapping);
         if (ev.clockSec > 0 || ev.clockRunning) {
           this.liveClock.set(fixtureId, {
             clockSec: ev.clockSec,
@@ -348,6 +397,11 @@ class Store {
     this.livePollTimer = setInterval(() => void this.pollLive(), 30_000);
   }
   private async pollLive() {
+    if (!this.streamStop) {
+      void getExchangeRepository().acquireIngestionLeadership()
+        .then((leader) => { if (leader) this.startLivePump(); })
+        .catch((error) => { this.liveError = error instanceof Error ? error.message : "ingestion leader unavailable"; });
+    }
     const now = nowSec();
     const live = [...this.fixtures.values()].filter(
       (f) => f.kickoffTime <= now && f.gameState !== 5 && f.status !== "final",
@@ -463,8 +517,87 @@ class Store {
     this.subscribers.add(cb);
     return () => this.subscribers.delete(cb);
   }
-  private bump() {
+
+  trackBrowserSse(delta: number) {
+    this.browserSseClients = Math.max(0, this.browserSseClients + delta);
+  }
+
+  healthSnapshot() {
+    const cfg = getConfig();
+    const src = this.source.status();
+    let cassette: {
+      available: boolean;
+      fixtureId?: string;
+      schemaVersion?: number;
+      hash?: string;
+      vaultCount?: number;
+    } = { available: false };
+    try {
+      const { mexicoEnglandCassetteMeta, listDemoCassettes } = require("./seed/cassettes") as typeof import("./seed/cassettes");
+      const meta = mexicoEnglandCassetteMeta();
+      if (meta) cassette = { available: true, ...meta, vaultCount: listDemoCassettes().length };
+    } catch {
+      cassette = { available: false };
+    }
+    const ready =
+      this.source.mode === "replay"
+        ? this.fixtures.size > 0
+        : !this.liveLoading && this.fixtures.size > 0;
+    return {
+      ready,
+      version: this.version,
+      txline: {
+        mode: src.mode,
+        configured: src.configured,
+        detail: src.detail,
+        authOk: src.configured && !this.liveError,
+        error: this.liveError,
+      },
+      upstreamSse: {
+        connected: this.streamConnected,
+        lastEventAt: this.upstreamLastEventAt || null,
+      },
+      browserSse: {
+        clients: this.browserSseClients,
+        connected: this.browserSseClients > 0,
+      },
+      cassette,
+      settlement: {
+        mode: cfg.settlementMode,
+        keeperConfigured: !!cfg.solanaKeeperSecret,
+        programId: cfg.fwmProgramId,
+        cluster: cfg.solanaCluster,
+      },
+    };
+  }
+
+  private bump(change: StoreChange = { topic: "state" }) {
     this.version++;
+    if (this.eventBatchDepth > 0) {
+      this.eventBatchChanged = true;
+      return;
+    }
+    getEventHub().publish(this.runtimeId, change);
+    for (const cb of this.subscribers) {
+      try {
+        cb(this.version);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Reduce all replay frames in order, then publish one authoritative patch. */
+  beginEventBatch() {
+    this.eventBatchDepth++;
+  }
+
+  endEventBatch(change: StoreChange) {
+    if (this.eventBatchDepth === 0) return;
+    this.eventBatchDepth--;
+    if (this.eventBatchDepth > 0 || !this.eventBatchChanged) return;
+    this.eventBatchChanged = false;
+    getEventHub().publish(this.runtimeId, change);
     for (const cb of this.subscribers) {
       try {
         cb(this.version);
@@ -496,6 +629,9 @@ class Store {
   positionsForWallet(wallet: string): Position[] {
     return [...this.positions.values()].filter((p) => p.wallet === wallet && p.shares > 1e-9);
   }
+  recentEventsFor(fixtureId: string): MatchEvent[] {
+    return [...(this.recentEvents.get(fixtureId) ?? [])].reverse();
+  }
   getReceipt(id: string) {
     return this.receipts.get(id);
   }
@@ -508,7 +644,7 @@ class Store {
 
   fixtureCategory(f: Fixture): FixtureCategory {
     if (f.fixtureId === "tournament") return "upcoming";
-    if (isFinalGameState(f.gameState) || f.status === "final") return "finished";
+    if ((f.finalSeq ?? 0) >= 1 || isFinalGameState(f.gameState) || f.status === "final") return "finished";
     if (f.status === "live" || (f.gameState >= 2 && !isFinalGameState(f.gameState))) return "live";
     return "upcoming";
   }
@@ -576,6 +712,14 @@ class Store {
     return sharesForBudget(this.qArr(m), m.b, i, budgetWhole);
   }
 
+  quoteSell(marketId: string, outcome: string, shares: number) {
+    const m = this.markets.get(marketId);
+    if (!m) throw new Error("Market not found");
+    const i = m.outcomes.findIndex((o) => o.id === outcome);
+    if (i < 0) throw new Error("Unknown outcome");
+    return ammSell(this.qArr(m), m.b, i, shares);
+  }
+
   buy(marketId: string, wallet: string, outcome: string, budgetWhole: number): TradeResult {
     const m = this.markets.get(marketId);
     if (!m) throw new Error("Market not found");
@@ -610,11 +754,13 @@ class Store {
           if (acct.balance < costBase) throw new Error("Insufficient mock-USDC balance");
           m.q[outcome] = (m.q[outcome] ?? 0) + quoteBoosted.shares;
           acct.balance -= costBase;
-          m.volume += costBase;
+          m.tradedVolume = (m.tradedVolume ?? 0) + costBase;
+          m.volume = m.tradedVolume;
           this.upsertPosition(m, wallet, outcome, quoteBoosted.shares, costBase);
           this.pushHistory(m);
+          m.revision = (m.revision ?? 0) + 1;
           this.onTradeEngagement(wallet, m, outcome, budgetWhole);
-          this.bump();
+          this.bump({ topic: "trade", fixtureId: m.fixtureId, marketId: m.marketId, walletId: wallet, material: true });
           return {
             shares: quoteBoosted.shares,
             cost: costBase,
@@ -634,12 +780,15 @@ class Store {
 
     m.q[outcome] = (m.q[outcome] ?? 0) + quote.shares;
     if (!usedPassChip) acct.balance -= costBase;
-    m.volume += usedPassChip ? Math.round(budgetWhole * USDC_UNIT) : costBase;
+    const traded = usedPassChip ? Math.round(budgetWhole * USDC_UNIT) : costBase;
+    m.tradedVolume = (m.tradedVolume ?? 0) + traded;
+    m.volume = m.tradedVolume;
 
     this.upsertPosition(m, wallet, outcome, quote.shares, costBase || Math.round(budgetWhole * USDC_UNIT * 0.01));
     this.pushHistory(m);
+    m.revision = (m.revision ?? 0) + 1;
     this.onTradeEngagement(wallet, m, outcome, budgetWhole);
-    this.bump();
+    this.bump({ topic: "trade", fixtureId: m.fixtureId, marketId: m.marketId, walletId: wallet, material: true });
     return {
       shares: quote.shares,
       cost: costBase,
@@ -690,7 +839,8 @@ class Store {
     m.q[outcome] = (m.q[outcome] ?? 0) - sharesToSell;
     const acct = this.ensureWallet(wallet);
     acct.balance += proceedsBase;
-    m.volume += proceedsBase;
+    m.tradedVolume = (m.tradedVolume ?? 0) + proceedsBase;
+    m.volume = m.tradedVolume;
 
     const frac = sharesToSell / pos.shares;
     pos.costBasis = Math.round(pos.costBasis * (1 - frac));
@@ -698,7 +848,8 @@ class Store {
     pos.updatedAt = nowSec();
 
     this.pushHistory(m);
-    this.bump();
+    m.revision = (m.revision ?? 0) + 1;
+    this.bump({ topic: "trade", fixtureId: m.fixtureId, marketId: m.marketId, walletId: wallet, material: true });
     return {
       shares: -sharesToSell,
       cost: -proceedsBase,
@@ -706,6 +857,38 @@ class Store {
       newBalance: acct.balance,
       prices: this.impliedFor(m),
     };
+  }
+
+  /** Durable exchange snapshot. Timers, source clients, and subscribers stay outside this seam. */
+  exportExchangeState(): ExchangeState {
+    return structuredClone({
+      markets: [...this.markets.values()],
+      positions: [...this.positions.values()],
+      accounts: [...this.accounts.values()],
+      receipts: [...this.receipts.values()],
+    });
+  }
+
+  /** Merge a durable snapshot over freshly loaded fixture definitions. */
+  importExchangeState(state: ExchangeState) {
+    for (const saved of state.markets ?? []) {
+      const current = this.markets.get(saved.marketId);
+      if (current) {
+        current.q = structuredClone(saved.q);
+        current.tradedVolume = saved.tradedVolume;
+        current.volume = saved.tradedVolume;
+        current.priceHistory = structuredClone(saved.priceHistory);
+        current.revision = saved.revision ?? 0;
+        if (saved.status === "settled") {
+          current.status = "settled";
+          current.winningOutcome = saved.winningOutcome;
+          current.settlementReceiptId = saved.settlementReceiptId;
+        }
+      }
+    }
+    this.positions = new Map((state.positions ?? []).map((position) => [position.positionId, structuredClone(position)]));
+    this.accounts = new Map((state.accounts ?? []).map((account) => [account.wallet, structuredClone(account)]));
+    this.receipts = new Map((state.receipts ?? []).map((receipt) => [receipt.receiptId, structuredClone(receipt)]));
   }
 
   // ── custom props (user-authored parametric markets / insurance) ─────────
@@ -768,14 +951,21 @@ class Store {
   private async settleLocked(marketId: string, market: Market): Promise<SettleOutcome> {
     const fixture = this.fixtures.get(market.fixtureId);
     if (!fixture) return { ok: false, error: "Fixture not found", status: market.status };
-    if (!isFinalGameState(fixture.gameState)) {
+    if (!isFinalGameState(fixture.gameState) && fixture.status !== "final") {
       return { ok: false, error: "Match is not final yet — settlement cannot proceed", status: market.status };
+    }
+    // TxLINE requires an observed, non-synthetic final sequence.
+    if (!fixture.finalSeq || fixture.finalSeq < 1 || fixture.finalitySource === "synthetic") {
+      return {
+        ok: false,
+        error: "No observed finalisation sequence — waiting for game_finalised / status 5 / period 100",
+        status: market.status,
+      };
     }
 
     const cfg = getConfig();
     const predicate = market.predicate;
     if (!predicate) {
-      // Micro-markets settle via settleMicroMarket, never here.
       return { ok: false, error: "Market has no predicate (micro-market)", status: market.status };
     }
     const statKey = predicate.statRefs[0];
@@ -786,7 +976,7 @@ class Store {
     try {
       proof = await this.source.getStatValidation({
         fixtureId: fixture.fixtureId,
-        seq: fixture.lastSeq,
+        seq: fixture.finalSeq,
         statKey,
         statKey2,
         finalStats,
@@ -798,9 +988,10 @@ class Store {
       return { ok: false, error: this.settleErrors.get(marketId), status: market.status };
     }
 
-    let validationStatus: SettlementReceipt["validationStatus"];
+    let verificationState: SettlementReceipt["verificationState"] = "unverified";
     let settlementTx: string | undefined;
     let validationTx: string | undefined;
+    let explorerUrl: string | undefined;
 
     if (proof.source === "replay") {
       const v = verifyValidation(proof.validation, proof.mainRoot);
@@ -813,21 +1004,14 @@ class Store {
         this.bump();
         return { ok: false, error: this.settleErrors.get(marketId), status: market.status };
       }
-      validationStatus = "verified_offchain";
-      settlementTx = fakeSig(`settle:${marketId}`);
+      verificationState = "replay_merkle_ok";
     } else {
-      // Live proof from authenticated TxLINE API.
-      validationStatus = cfg.settlementMode === "on_chain" ? "verified_onchain" : "verified_offchain";
-      if (cfg.settlementMode === "off_chain") {
-        settlementTx = fakeSig(`settle:${marketId}`);
-      }
+      // Live/historical proof fetched — not on-chain verified until CPI succeeds.
+      verificationState = "live_proof_fetched";
     }
 
     const result = resolve(predicate, finalStats);
 
-    // Redeem shares: winning shares pay 1 mock-USDC (USDC_UNIT) each.
-    // A VOID resolution (e.g. first_to_score where goal order was never
-    // observed) refunds every position its cost basis instead.
     const isVoid = result.winningOutcome === VOID_OUTCOME;
     const positions = this.positionsForMarket(marketId);
     let winningShares = 0;
@@ -838,7 +1022,7 @@ class Store {
       totalCostBasis += p.costBasis;
       if (isVoid) {
         p.claimStatus = "won";
-        p.payout = p.costBasis; // full refund
+        p.payout = p.costBasis;
         refunded += p.costBasis;
         winners++;
       } else if (p.outcome === result.winningOutcome) {
@@ -853,38 +1037,38 @@ class Store {
     }
     const winningRedemption = isVoid ? refunded : Math.round(winningShares * USDC_UNIT);
 
-    // On-chain CPI path: submit settle_market with validate_stat when configured.
-    // LMSR ledger above is always settled; on-chain proves trustless escrow unlock.
-    if (cfg.settlementMode === "on_chain" && proof.source === "live" && !isVoid) {
+    if (cfg.settlementMode === "on_chain" && proof.source !== "replay" && !isVoid) {
       try {
-        const { submitTrustlessSettle } = await import("./solana/settle");
+        const { submitVerifiedSettle } = await import("./solana/settle");
         const winningIdx = Math.max(
           0,
           market.outcomes.findIndex((o) => o.id === result.winningOutcome),
         );
-        const chain = await submitTrustlessSettle({
+        const chain = await submitVerifiedSettle({
           marketId,
+          fixtureId: fixture.fixtureId,
+          predicate,
+          outcomes: market.outcomes,
           winningOutcomeIndex: winningIdx,
           numOutcomes: market.outcomes.length,
           validation: proof.validation,
+          lockTime: market.lockTime,
+          requirePreProvisioned: true,
         });
         if (chain.ok && chain.settlementTx) {
           settlementTx = chain.settlementTx;
-          validationTx = chain.settlementTx; // CPI embeds validate_stat in the same tx
-          validationStatus = "verified_onchain";
+          validationTx = chain.settlementTx;
+          verificationState = "onchain_cpi_ok";
+          explorerUrl = `https://explorer.solana.com/tx/${chain.settlementTx}?cluster=${cfg.solanaCluster}`;
         } else if (!chain.skipped) {
-          // Soft-fail: keep off-chain settlement, surface error for keeper UI.
           this.settleErrors.set(marketId, `On-chain CPI: ${chain.error ?? "failed"}`);
-          validationStatus = "verified_offchain";
-          settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+          verificationState = "live_proof_fetched";
         } else {
-          validationStatus = "verified_offchain";
-          settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+          verificationState = "live_proof_fetched";
           if (chain.error) this.settleErrors.set(marketId, `On-chain skipped: ${chain.error}`);
         }
       } catch (e: any) {
-        validationStatus = "verified_offchain";
-        settlementTx = settlementTx ?? fakeSig(`settle:${marketId}`);
+        verificationState = "live_proof_fetched";
         this.settleErrors.set(marketId, `On-chain CPI error: ${e?.message ?? e}`);
       }
     }
@@ -900,16 +1084,18 @@ class Store {
       predicate,
       finalStats: result.finalStats,
       txlineProofRef: proof.endpoint,
-      proofSource: proof.source,
+      proofSource: proof.source === "live" ? "live" : proof.source === "historical" ? "historical" : "replay",
       validation: proof.validation,
       merkleRoot: proof.mainRoot,
-      rootAnchored: proof.anchored,
-      validationStatus,
+      rootAnchored: proof.anchored && verificationState === "onchain_cpi_ok" ? true : proof.anchored && proof.source !== "replay",
+      verificationState,
+      validationStatus: verificationState,
       validationTx,
       settlementTx,
+      explorerUrl,
       winningOutcome: result.winningOutcome,
       payoutSummary: {
-        totalPool: market.volume,
+        totalPool: market.tradedVolume ?? market.volume,
         winningPool: winningRedemption,
         losingPool: Math.max(0, totalCostBasis - winningRedemption),
         winners,
@@ -917,14 +1103,18 @@ class Store {
       createdAt: nowSec(),
       appVersion: APP_VERSION,
     };
+    // rootAnchored means "root is from Txoracle API" — never imply CPI from root alone.
+    if (verificationState !== "onchain_cpi_ok") {
+      // Keep rootAnchored as API-origin truth but UI must not say "verified on-chain".
+    }
     this.receipts.set(receiptId, receipt);
 
     market.status = "settled";
     market.winningOutcome = result.winningOutcome;
     market.settlementReceiptId = receiptId;
-    if (validationStatus === "verified_onchain") this.settleErrors.delete(marketId);
+    if (verificationState === "onchain_cpi_ok") this.settleErrors.delete(marketId);
     this.reconcileParlaysForMarket(marketId);
-    this.bump();
+    this.bump({ topic: "proof", fixtureId: fixture.fixtureId, marketId: market.marketId, material: true });
     return { ok: true, receipt, status: "settled" };
   }
 
@@ -952,7 +1142,7 @@ class Store {
     if (p.claimStatus === "open") throw new Error("Market not settled yet");
     if (p.claimStatus === "claimed") throw new Error("Already redeemed");
     p.claimStatus = "claimed";
-    const tx = fakeSig(`claim:${positionId}`);
+    const tx = demoId(`claim:${positionId}`);
     p.claimTx = tx;
     const acct = this.ensureWallet(wallet);
     acct.balance += p.payout ?? 0;
@@ -982,8 +1172,8 @@ class Store {
     // PHASE 1 — apply match aggregates + fixed-slate status sweep (skip micros).
     this.applyAggregates(ev);
 
-    // PHASE 1b — nudge LMSR books on material events (HFT exchange feel).
-    this.nudgeBooksOnEvent(ev);
+    // PHASE 1b — exchange books move only through persisted fills. TxLINE
+    // updates match truth and reference context; it never fabricates a trade.
     this.markImpossibleBranches(ev.fixtureId);
     this.recordPriceJumps(ev, beforePrices);
 
@@ -1012,16 +1202,48 @@ class Store {
 
     // PHASE 4 — OPEN new micro-markets (never leaves a just-resolved one open).
     const ctx = { recent: this.recentEvents.get(ev.fixtureId) ?? [] };
+    const fixture = this.fixtures.get(ev.fixtureId);
+    const activeRuleNames = this.marketsForFixture(ev.fixtureId)
+      .filter((market) => market.kind === "micro" && market.status !== "settled" && market.micro)
+      .map((market) => market.micro!.rule);
+    const statSample = [ev, ...ctx.recent].find((sample) =>
+      [1, 2, 3, 4, 5, 6, 7, 8].some((key) => sample.stats[key] !== undefined),
+    );
+    // Goals 1/2 are the minimum authoritative coverage for every catalog rule;
+    // optional card/corner keys raise context richness but do not block it.
+    const coverage = statSample
+      ? (statSample.stats[1] !== undefined && statSample.stats[2] !== undefined
+        ? 1
+        : [1, 2, 3, 4, 5, 6, 7, 8].filter((key) => statSample.stats[key] !== undefined).length / 8)
+      : 0;
+    const decision = fixture ? this.curator.decide({
+      fixture,
+      event: ev,
+      recent: ctx.recent,
+      activeRuleNames,
+      coverage,
+      news: getNewsMonitor().signalsForFixture(fixture),
+    }) : null;
+    if (decision) this.curatorDecisions.set(ev.fixtureId, decision);
+    const allowedRules = new Map((decision?.openNow ?? []).map((candidate) => [candidate.ruleName, candidate]));
     for (const rule of TRIGGERS) {
-      if (!rule.shouldOpen(ev, ctx)) continue;
+      const candidate = allowedRules.get(rule.name);
+      if (!candidate || !rule.shouldOpen(ev, ctx)) continue;
       const active = this.marketsForFixture(ev.fixtureId).some(
         (m) => m.kind === "micro" && m.micro?.rule === rule.name && m.status !== "settled",
       );
       if (active) continue;
       const f = this.fixtures.get(ev.fixtureId);
       if (!f) continue;
-      const parent = settledParents.find((p) => p.micro?.rule !== rule.name);
-      const micro = createMicroMarket(f, rule, ev, nowSec(), {
+      const priorParentId = this.lastGraphNode.get(ev.fixtureId);
+      const parent = settledParents.find((market) => market.micro?.rule === rule.name)
+        ?? settledParents[0]
+        ?? (priorParentId ? this.markets.get(priorParentId) : undefined)
+        ?? this.marketsForFixture(ev.fixtureId).find((market) => market.template === "match_result");
+      const adjustedRule = candidate.newsPriorAdjustment
+        ? { ...rule, prior: Math.max(0.05, Math.min(0.95, rule.prior + candidate.newsPriorAdjustment)) }
+        : rule;
+      const micro = createMicroMarket(f, adjustedRule, ev, nowSec(), {
         parentMarketId: parent?.marketId,
         spawnedByEvent: `${ev.action || "event"}@${ev.seq}`,
       });
@@ -1034,59 +1256,31 @@ class Store {
           micro.title = rule.banner(team);
         }
       }
+      if (candidate.newsPriorAdjustment) {
+        micro.pricingSource = "news_adjusted";
+        micro.referencePrices = { yes: adjustedRule.prior, no: 1 - adjustedRule.prior };
+      }
       this.markets.set(micro.marketId, micro);
+      this.lastGraphNode.set(ev.fixtureId, micro.marketId);
     }
 
     // PHASE 5 — record history, advance watermark, one bump.
     const ring = this.recentEvents.get(ev.fixtureId) ?? [];
     ring.unshift(ev);
-    if (ring.length > 14) ring.pop();
+    if (ring.length > 256) ring.pop();
     this.recentEvents.set(ev.fixtureId, ring);
     this.lastProcessedSeq.set(ev.fixtureId, ev.seq);
-    this.bump();
-  }
-
-  /** Soft-reprice meso books when the feed fires a material event. */
-  private nudgeBooksOnEvent(ev: MatchEvent) {
-    const isGoal = ev.action === "goal";
-    if (!isGoal && ev.action !== "penalty" && ev.action !== "var" && ev.action !== "red_card" && ev.action !== "sending_off") {
-      return;
-    }
-
-    for (const m of this.marketsForFixture(ev.fixtureId)) {
-      if (m.kind === "micro" || m.status === "settled" || m.impossible) continue;
-      if (m.template === "match_result" && isGoal && (ev.participant === 1 || ev.participant === 2)) {
-        const winner = ev.participant === 1 ? "home" : "away";
-        const loser = winner === "home" ? "away" : "home";
-        m.q[winner] = (m.q[winner] ?? 0) + m.b * 0.55;
-        m.q[loser] = (m.q[loser] ?? 0) - m.b * 0.25;
-        m.q.draw = (m.q.draw ?? 0) - m.b * 0.2;
-        this.pushHistory(m);
-      } else if (m.template === "total_goals_over" && isGoal) {
-        m.q.yes = (m.q.yes ?? 0) + m.b * 0.35;
-        m.q.no = (m.q.no ?? 0) - m.b * 0.2;
-        this.pushHistory(m);
-      } else if (m.template === "both_teams_to_score" && isGoal) {
-        m.q.yes = (m.q.yes ?? 0) + m.b * 0.25;
-        this.pushHistory(m);
-      } else if (m.template === "first_to_score" && isGoal) {
-        const scored = ev.participant === 1 ? "home" : ev.participant === 2 ? "away" : null;
-        if (scored) {
-          m.q[scored] = (m.q[scored] ?? 0) + m.b * 0.8;
-          m.q.none = (m.q.none ?? 0) - m.b * 0.6;
-          this.pushHistory(m);
-        }
-      } else if (m.template === "match_result" && (ev.action === "red_card" || ev.action === "sending_off")) {
-        // Carded side's win prob drops.
-        const carded = ev.participant === 2 ? "away" : ev.participant === 1 ? "home" : null;
-        if (carded) {
-          const other = carded === "home" ? "away" : "home";
-          m.q[carded] = (m.q[carded] ?? 0) - m.b * 0.35;
-          m.q[other] = (m.q[other] ?? 0) + m.b * 0.3;
-          this.pushHistory(m);
-        }
-      }
-    }
+    const materialActions = new Set(["goal", "penalty", "var", "var_end", "red_card", "sending_off", "yellow_card", "corner", "halftime_finalised", "game_finalised"]);
+    const topologyChanged = isFinalScoreEvent(ev)
+      || lockedNow.length > 0
+      || this.marketsForFixture(ev.fixtureId).some((market) => market.micro?.openedSeq === ev.seq);
+    this.bump({
+      topic: topologyChanged ? "graph" : "scoreboard",
+      fixtureId: ev.fixtureId,
+      seq: ev.seq,
+      material: topologyChanged || materialActions.has(ev.action),
+    });
+    void getExchangeRepository().recordEvent(this, this.runtimeId, ev).catch(() => undefined);
   }
 
   /** Dim branches that reality has eliminated. */
@@ -1154,6 +1348,10 @@ class Store {
     return this.priceJumps.filter((j) => j.fixtureId === fixtureId).slice(0, 24);
   }
 
+  curatorDecisionFor(fixtureId: string) {
+    return this.curatorDecisions.get(fixtureId);
+  }
+
   private applyAggregates(ev: MatchEvent) {
     const f = this.fixtures.get(ev.fixtureId);
     if (!f) return;
@@ -1170,15 +1368,25 @@ class Store {
     f.corners = { home: s[7] ?? f.corners.home, away: s[8] ?? f.corners.away };
     f.minute = Math.round(ev.clockSec / 60);
     f.lastSeq = ev.seq;
-    const gs = ev.gameState ?? (ev.statusId === 5 ? 5 : ev.statusId >= 1 ? 2 : 1);
+    const finalEv = isFinalScoreEvent(ev);
+    const gs = finalEv
+      ? ev.gameState && isFinalGameState(ev.gameState)
+        ? ev.gameState
+        : 5
+      : (ev.gameState ?? (ev.statusId >= 1 && ev.statusId < 5 ? 2 : 1));
     f.gameState = gs;
     f.gameStateLabel = gameStateLabel(gs);
-    const final = isFinalGameState(gs);
+    const final = finalEv || isFinalGameState(gs);
+    if (final && ev.seq >= 1) {
+      f.finalSeq = ev.seq;
+      f.finalPeriod = (ev as any).period ?? (ev.statusId === 100 ? 100 : ev.statusId === 5 ? 0 : undefined);
+      f.finalitySource = finalitySourceOf(ev) ?? (this.source.mode === "replay" ? "replay" : "status_5");
+    }
     const live = gs >= 2 && !final;
     f.status = final ? "final" : live ? "live" : "open";
     for (const m of this.marketsForFixture(ev.fixtureId)) {
-      if (m.kind === "micro" || m.status === "settled") continue; // micros own their lifecycle
-      m.status = final ? "settlement_ready" : live ? "live" : "open";
+      if (m.kind === "micro" || m.status === "settled") continue;
+      m.status = final && f.finalSeq && f.finalSeq >= 1 ? "settlement_ready" : live ? "live" : "open";
     }
   }
 
@@ -1493,7 +1701,7 @@ class Store {
     if (p.status === "void") throw new Error("Already refunded");
     const payout = p.potentialPayout;
     p.status = "claimed";
-    p.claimTx = fakeSig(`parlay:${parlayId}`);
+    p.claimTx = demoId(`parlay:${parlayId}`);
     this.ensureWallet(wallet).balance += payout;
     this.bump();
     return { payout, tx: p.claimTx };
@@ -1624,7 +1832,7 @@ class Store {
       marketId,
       amount: amt,
       createdAt: nowSec(),
-      tx: fakeSig(`tip:${marketId}:${fromWallet}`),
+      tx: demoId(`tip:${marketId}:${fromWallet}`),
     };
     this.keeperTips.unshift(tip);
     this.addXp(fromWallet, XP.TIP_KEEPER);
@@ -1680,10 +1888,15 @@ class Store {
     const final = isFinalGameState(ev.gameState);
     const live = ev.gameState >= 2 && !final;
     f.status = final ? "final" : live ? "live" : "open";
+    if (final && ev.seq >= 1) {
+      f.finalSeq = ev.seq;
+      f.finalPeriod = 0;
+      f.finalitySource = "replay";
+    }
 
     for (const m of this.marketsForFixture(fixtureId)) {
       if (m.kind === "micro" || m.status === "settled") continue;
-      if (final) m.status = "settlement_ready";
+      if (final && f.finalSeq && f.finalSeq >= 1) m.status = "settlement_ready";
       else if (live) m.status = "live";
       else m.status = "open";
     }
@@ -1779,8 +1992,161 @@ class Store {
     this.bump();
   }
 
+  // ── Replay Vault (captured TxLINE historical cassettes) ─────────────────
+  async startJudgeDemo(fixtureId = "18192996"): Promise<{ fixtureId: string; totalEvents: number; ribbon: string[] }> {
+    const { getDemoCassette } = await import("./seed/cassettes");
+    const { HistoricalReplaySource } = await import("./txline/historicalClient");
+    const cassette = getDemoCassette(fixtureId);
+    if (!cassette) throw new Error(`Replay cassette ${fixtureId} is not available`);
+    this.stopJudgeDemoTimer();
+    this.stopTimer();
+    this.stopLivePump();
+
+    // Isolate judge demo: swap source to historical for proofs during this session.
+    this.source = new HistoricalReplaySource(cassette);
+    this.fixtures.clear();
+    this.markets.clear();
+    this.positions.clear();
+    this.receipts.clear();
+    this.accounts.clear();
+    this.settleErrors.clear();
+    this.lastProcessedSeq.clear();
+    this.recentEvents.clear();
+    this.curatorDecisions.clear();
+    this.lastGraphNode.clear();
+    this.priceJumps = [];
+
+    const kickoffTime = nowSec() - 2 * 3600;
+    const fixture: Fixture = {
+      fixtureId: cassette.fixtureId,
+      competitionId: cassette.competitionId,
+      competition: cassette.competition,
+      homeTeamId: (cassette as any).homeTeamId ?? 0,
+      homeTeam: cassette.homeTeam,
+      awayTeamId: (cassette as any).awayTeamId ?? 0,
+      awayTeam: cassette.awayTeam,
+      kickoffTime,
+      status: "open",
+      txlineSource: "replay",
+      minute: 0,
+      gameState: 1,
+      gameStateLabel: gameStateLabel(1),
+      score: { home: 0, away: 0 },
+      corners: { home: 0, away: 0 },
+      yellowCards: { home: 0, away: 0 },
+      redCards: { home: 0, away: 0 },
+      lastSeq: 0,
+    };
+    this.fixtures.set(fixture.fixtureId, fixture);
+    const { markets } = createMarketsForFixture(fixture, this.bootTime);
+    for (const m of markets) this.markets.set(m.marketId, m);
+    const odds = await this.source.getOddsSnapshot?.(cassette.fixtureId);
+    if (odds) applyOddsToMarkets(markets, odds);
+
+    const ribbon = [
+      "1. TxLINE StablePrice / model prior seeds match-result & over 2.5 LMSR",
+      "2. Historical score events reshape the graph; only fills move exchange prices",
+      "3. game_finalised (period 100) unlocks settlement-ready",
+      "4. Final proof settles selected market → inspectable receipt",
+    ];
+    this.judgeDemo = {
+      active: true,
+      fixtureId: cassette.fixtureId,
+      playing: false,
+      speed: DEFAULT_SPEED,
+      cursor: 0,
+      totalEvents: cassette.events.length,
+      ribbon,
+      timer: null,
+    };
+    this.bump({ topic: "replay", fixtureId: cassette.fixtureId, material: true });
+    return { fixtureId: cassette.fixtureId, totalEvents: cassette.events.length, ribbon };
+  }
+
+  judgeDemoState() {
+    return {
+      active: this.judgeDemo.active,
+      fixtureId: this.judgeDemo.fixtureId,
+      playing: this.judgeDemo.playing,
+      speed: this.judgeDemo.speed,
+      clock: 0,
+      cursor: this.judgeDemo.cursor,
+      totalEvents: this.judgeDemo.totalEvents,
+      ribbon: this.judgeDemo.ribbon,
+      finished: this.judgeDemo.cursor >= this.judgeDemo.totalEvents && this.judgeDemo.totalEvents > 0,
+    };
+  }
+
+  async stepJudgeDemo(n = 1): Promise<{ cursor: number; finished: boolean }> {
+    if (!this.judgeDemo.active || !this.judgeDemo.fixtureId) {
+      throw new Error("Judge demo not started");
+    }
+    const { getDemoCassette } = await import("./seed/cassettes");
+    const events = getDemoCassette(this.judgeDemo.fixtureId)?.events ?? [];
+    let applied = 0;
+    while (applied < n && this.judgeDemo.cursor < events.length) {
+      this.ingestEvent(events[this.judgeDemo.cursor]);
+      this.judgeDemo.cursor++;
+      applied++;
+    }
+    const finished = this.judgeDemo.cursor >= events.length;
+    if (finished) this.judgeDemo.playing = false;
+    this.bump({ topic: "replay", fixtureId: this.judgeDemo.fixtureId, material: true });
+    return { cursor: this.judgeDemo.cursor, finished };
+  }
+
+  playJudgeDemo(speed?: number) {
+    if (!this.judgeDemo.active) throw new Error("Judge demo not started");
+    if (speed) this.judgeDemo.speed = speed;
+    this.judgeDemo.playing = true;
+    this.startJudgeDemoTimer();
+    this.bump({ topic: "replay", fixtureId: this.judgeDemo.fixtureId ?? undefined, material: true });
+  }
+
+  /** Mark playback active without creating a per-session timer. RuntimeRegistry's shared scheduler drives steps. */
+  beginScheduledJudgeDemo(speed?: number) {
+    if (!this.judgeDemo.active) throw new Error("Judge demo not started");
+    if (speed) this.setJudgeDemoSpeed(speed);
+    this.stopJudgeDemoTimer();
+    this.judgeDemo.playing = true;
+    this.bump({ topic: "replay", fixtureId: this.judgeDemo.fixtureId ?? undefined, material: true });
+  }
+
+  pauseJudgeDemo() {
+    this.judgeDemo.playing = false;
+    this.stopJudgeDemoTimer();
+    this.bump({ topic: "replay", fixtureId: this.judgeDemo.fixtureId ?? undefined, material: true });
+  }
+
+  setJudgeDemoSpeed(speed: number) {
+    if (![1, 2, 4, 8].includes(speed)) throw new Error("Replay speed must be 1, 2, 4, or 8");
+    this.judgeDemo.speed = speed;
+    this.bump({ topic: "replay", fixtureId: this.judgeDemo.fixtureId ?? undefined, material: true });
+  }
+
+  private startJudgeDemoTimer() {
+    if (this.judgeDemo.timer) return;
+    this.judgeDemo.timer = setInterval(() => {
+      if (!this.judgeDemo.playing) {
+        this.stopJudgeDemoTimer();
+        return;
+      }
+      void this.stepJudgeDemo(Math.max(1, Math.round(this.judgeDemo.speed))).then((r) => {
+        if (r.finished) this.stopJudgeDemoTimer();
+      });
+    }, TICK_MS * 4);
+  }
+
+  private stopJudgeDemoTimer() {
+    if (this.judgeDemo.timer) {
+      clearInterval(this.judgeDemo.timer);
+      this.judgeDemo.timer = null;
+    }
+  }
+
   resetDemo() {
     this.stopTimer();
+    this.stopJudgeDemoTimer();
     this.stopLivePump();
     this.liveClock.clear();
     this.p1IsHome.clear();
@@ -1789,6 +2155,16 @@ class Store {
       this.livePollTimer = null;
     }
     this.bootTime = nowSec();
+    this.judgeDemo = {
+      active: false,
+      fixtureId: null,
+      playing: false,
+      speed: DEFAULT_SPEED,
+      cursor: 0,
+      totalEvents: 0,
+      ribbon: [],
+      timer: null,
+    };
     this.replay = {
       activeFixtureId: null,
       playing: false,
@@ -1798,6 +2174,8 @@ class Store {
       finished: false,
       timer: null,
     };
+    // Always rebuild source from env so Judge Mode doesn't strand the process on historical.
+    this.source = createTxlineSource(this.bootTime);
     if (this.source.mode === "live") {
       this.fixtures.clear();
       this.markets.clear();
@@ -1872,5 +2250,3 @@ export function getStore(): Store {
   }
   return globalThis.__FWM_STORE__;
 }
-
-export type { Store };

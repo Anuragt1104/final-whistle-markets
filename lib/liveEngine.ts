@@ -129,7 +129,12 @@ function goalScoredForSide(ev: MatchEvent, m: Market): boolean {
 }
 
 function isPeriodEnd(ev: MatchEvent): boolean {
-  return ev.action === "halftime_finalised" || ev.action === "game_finalised" || ev.statusId === 5;
+  return (
+    ev.action === "halftime_finalised" ||
+    ev.action === "game_finalised" ||
+    ev.statusId === 5 ||
+    ev.statusId === 100
+  );
 }
 
 function timedOut(ev: MatchEvent, m: Market, windowSec: number): boolean {

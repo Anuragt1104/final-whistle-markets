@@ -20,40 +20,40 @@ const config: Config = {
           700: "#161B2A",
           600: "#1F2536",
         },
-        chalk: "#F2F5F9", // floodlight white
-        muted: "#8B93A7", // cool stand-shadow grey
+        chalk: "#F4F1E8",
+        muted: "#8B938D",
         // Signature: stoppage-time LED board amber
         board: {
-          400: "#FFC933",
-          500: "#FFB800",
-          600: "#E09E00",
+          400: "#C7FF00",
+          500: "#AEE600",
+          600: "#8FBD00",
         },
         // Strictly semantic
         grass: {
-          300: "#6EE7A0",
-          400: "#3DDC84",
-          500: "#22C55E",
-          600: "#16A34A",
+          300: "#D9FF66",
+          400: "#C7FF00",
+          500: "#AEE600",
+          600: "#8FBD00",
         },
         hot: {
-          300: "#FF8A85",
-          400: "#FF4B44",
-          500: "#E5352E",
+          300: "#FF9B52",
+          400: "#FF6B00",
+          500: "#D95900",
         },
         // Back-compat aliases used by older utility classes
         pitch: {
-          900: "#06080F",
-          800: "#0F131F",
-          700: "#161B2A",
-          600: "#1F2536",
-          500: "#2A3145",
+          900: "#050706",
+          800: "#0A0D0B",
+          700: "#111612",
+          600: "#1A211C",
+          500: "#283029",
         },
-        whistle: "#FFB800",
+        whistle: "#C7FF00",
       },
       fontFamily: {
-        display: ["var(--font-display)", "Impact", "sans-serif"],
-        sans: ["var(--font-body)", "system-ui", "sans-serif"],
-        mono: ["var(--font-mono)", "ui-monospace", "SFMono-Regular", "monospace"],
+        display: ["Barlow Condensed", "Impact", "sans-serif"],
+        sans: ["Inter Tight", "system-ui", "sans-serif"],
+        mono: ["JetBrains Mono", "ui-monospace", "SFMono-Regular", "monospace"],
       },
       boxShadow: {
         card: "0 1px 0 rgba(255,255,255,0.04) inset, 0 16px 40px -16px rgba(0,0,0,0.7)",

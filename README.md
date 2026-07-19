@@ -6,7 +6,9 @@
 
 Built for the **TxODDS — Prediction Markets and Settlement** track.
 
-**Live app:** [final-whistle-markets.vercel.app](https://final-whistle-markets.vercel.app) · **Repo:** [github.com/Anuragt1104/final-whistle-markets](https://github.com/Anuragt1104/final-whistle-markets)
+**Live app:** [web-production-90a993.up.railway.app](https://web-production-90a993.up.railway.app) · **Repo:** [github.com/Anuragt1104/final-whistle-markets](https://github.com/Anuragt1104/final-whistle-markets)
+
+> Canonical host is **Railway** (single long-lived Node replica + Postgres exchange repository). The prior Vercel URL is retired because this product needs a durable exchange and a long-lived TxLINE/SSE runtime.
 
 ---
 
@@ -55,25 +57,28 @@ npm run build && npm start
 ### Try it in ~90 seconds
 1. Connect wallet (5,000 mUSDC demo).
 2. Open a match → **Living Market Graph** → tap Match result → **Buy**, then **Sell**.
-3. `?admin=1` on the Brazil seed → watch nodes spawn and the volatility tape fill.
-4. Finished match → **Keeper** → settle → open the **proof receipt** (explorer link when on-chain).
+3. In **Jump to moment**, advance through goal → VAR → red card → penalty → final.
+4. Settle Match Result → open the **Settlement Proof Theater** → tamper +3 → switch to separately labeled recorded devnet CPI evidence.
 
 ---
 
 ## Architecture (one screen)
 
 ```
-TxLINE ──► TxlineSource ──► Store ──► /api/* ──► Living Graph + Trade UI
- SSE/proofs                  ├─ LMSR buy/sell
-                             ├─ ingestEvent → spawn/lock/stream-settle
-                             ├─ price jumps (volatility tape)
-                             └─ settle → proof receipt
-                                  └─ [on_chain] lib/solana/settle.ts → CPI validate_stat
+TxLINE ──► Live runtime ──────────────► normalizer + curator + causal graph
+                │                                      │
+captured logs ──► private replay:<sessionId>            ▼
+                                               Postgres exchange repository
+                                                        │
+                                      scoped SSE ◄──────┼──────► proof receipt
+                                                        └──────► recorded Solana CPI evidence
 ```
 
 ### Surfaces
-- `/` — exchange lobby
-- `/matches/[id]` — **Living Market Graph** + trade ticket + volatility tape
+- `/` — cinematic product landing page and judge-ready value proposition
+- `/exchange` — broadcast channel selector + featured exchange + four-match Replay Vault
+- `/demo` — credential-free TxLINE cassette selection hub
+- `/matches/[id]` — **Living Market Graph** + event rail + fixed trade dock + trust rail
 - `/analytics` — exchange pulse
 - `/portfolio` — cash, positions, unrealized P&L, redeem
 - `/keeper` — permissionless settlement queue
@@ -81,7 +86,7 @@ TxLINE ──► TxlineSource ──► Store ──► /api/* ──► Living 
 
 Demo script: **[DEMO_SCRIPT.md](DEMO_SCRIPT.md)** · Deep dive: **[TECHNICAL.md](TECHNICAL.md)** · Endpoints: **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)**
 
-Replay controls are admin-only at `?admin=1` — the product itself has no public demo replay.
+Replay controls are public for the four captured historical fixtures and use the same `ingestEvent` path as live data. Synthetic replay remains a labeled offline fallback.
 
 ---
 
@@ -95,8 +100,11 @@ Replay controls are admin-only at `?admin=1` — the product itself has no publi
 
 ## On-chain program (Solana / Anchor)
 
-Source in [`program/`](program/). Instructions: `initialize_market`, `deposit`,
-`settle_market` (CPI → TxLINE `validateStat`), `claim`.
+Source in [`program/`](program/). Archived transactions retain the legacy
+`Market` instructions. New settlement uses `initialize_verified_market`,
+`deposit_verified`, `settle_verified_market`, and `claim_verified`: immutable
+per-outcome rules select the Txoracle predicate internally, so a keeper cannot
+pair a valid proof with an arbitrary winner.
 
 ### 🟢 Live on devnet
 | | Address |
@@ -143,7 +151,10 @@ solana program deploy target/deploy/final_whistle_markets.so \
 
 ## Deploy the web app
 
-`next.config.mjs` uses `output: "standalone"`. The app needs a **single long-lived Node process** (the store + score poller live in-process), so prefer a container/VM (Render, Railway, Fly) over per-request serverless. Set `TXLINE_*` env vars in the host.
+`next.config.mjs` uses `output: "standalone"`. Railway is the canonical host and
+`railway.toml` pins one long-lived replica with `/api/health` as its shallow
+readiness check. Detailed database, TxLINE stream, ingestion-lag, browser-SSE,
+cassette, and settlement status lives at `/api/status`.
 
 ```bash
 npm run build && npm start
@@ -155,6 +166,7 @@ npm run build && npm start
 - **[TECHNICAL.md](TECHNICAL.md)** — architecture, AMM, live integration, settlement, on-chain.
 - **[TXLINE_ENDPOINTS.md](TXLINE_ENDPOINTS.md)** — exact endpoints, auth, proof shape, stat-key encoding (confirmed against the live feed).
 - **[DEMO_SCRIPT.md](DEMO_SCRIPT.md)** — the < 5 min video flow.
+- **[SUBMISSION.md](SUBMISSION.md)** — pitch, deployed links, architecture, feedback, and honest boundaries.
 - **[RISKS.md](RISKS.md)** — compliance, fallback modes, limitations, TxLINE feedback.
 
 ---

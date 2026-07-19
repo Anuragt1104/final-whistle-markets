@@ -8,7 +8,8 @@ import { USDC_UNIT } from "./config";
 import { prices as ammPrices } from "./amm";
 import { buildCustomPropSpec, buildMarketSpec, type BuildOptions, type CustomPropParams } from "./predicate";
 import type { TriggerRule } from "./liveEngine";
-import type { Fixture, GraphNodeKind, Market, MarketTemplate, MatchEvent, PricePoint } from "./types";
+import type { Fixture, GraphNodeKind, Market, MarketTemplate, MatchEvent, PricePoint, PricingSource } from "./types";
+import type { OddsSnapshot } from "./txline/source";
 
 function graphKindForTemplate(t: MarketTemplate): GraphNodeKind {
   switch (t) {
@@ -63,63 +64,41 @@ interface TemplateConfig {
   targets: (rand: () => number) => number[]; // starting prices per outcome, sums to 1
 }
 
-// The standard auto-market slate applied to every fixture. Target prices are
-// jittered per-fixture so no two matches look identical.
+// Opening targets: labeled model priors (NOT random "odds"). StablePrice
+// overrides are applied via applyOddsToMarkets when a snapshot is available.
 const SLATE: TemplateConfig[] = [
   {
     template: "match_result",
     b: 260,
-    targets: (r) => {
-      const home = 0.36 + r() * 0.22; // 0.36..0.58
-      const away = 0.24 + r() * 0.2; // 0.24..0.44
-      const draw = Math.max(0.12, 1 - home - away);
-      return normalize([home, draw, away]);
-    },
+    targets: () => normalize([0.4, 0.28, 0.32]),
   },
   {
     template: "total_goals_over",
     opts: { threshold: 2.5 },
     b: 200,
-    targets: (r) => {
-      const yes = 0.42 + r() * 0.22;
-      return [yes, 1 - yes];
-    },
+    targets: () => normalize([0.52, 0.48]),
   },
   {
     template: "both_teams_to_score",
     b: 200,
-    targets: (r) => {
-      const yes = 0.46 + r() * 0.2;
-      return [yes, 1 - yes];
-    },
+    targets: () => normalize([0.55, 0.45]),
   },
   {
     template: "team_total_goals",
     opts: { team: "home", threshold: 2 },
     b: 180,
-    targets: (r) => {
-      const yes = 0.26 + r() * 0.18;
-      return [yes, 1 - yes];
-    },
+    targets: () => normalize([0.35, 0.65]),
   },
   {
     template: "corners_over",
     opts: { threshold: 10.5 },
     b: 180,
-    targets: (r) => {
-      const yes = 0.44 + r() * 0.16;
-      return [yes, 1 - yes];
-    },
+    targets: () => normalize([0.5, 0.5]),
   },
   {
     template: "first_to_score",
     b: 220,
-    targets: (r) => {
-      const home = 0.4 + r() * 0.18; // 0.40..0.58
-      const away = 0.28 + r() * 0.16; // 0.28..0.44
-      const none = Math.max(0.06, 1 - home - away);
-      return normalize([home, away, none]);
-    },
+    targets: () => normalize([0.45, 0.4, 0.15]),
   },
 ];
 
@@ -187,8 +166,8 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
       return { t: pt.t, p };
     });
 
-    // Deterministic starting volume so cards look active (base units).
-    const volume = Math.round((5000 + rand() * 45000) * USDC_UNIT);
+    // Seeded liquidity depth only — not real traded volume.
+    const liquidityDepth = Math.round((5000 + rand() * 45000) * USDC_UNIT);
 
     markets.push({
       marketId,
@@ -204,7 +183,10 @@ export function createMarketsForFixture(fixture: Fixture, createdAt: number): Cr
       graphNodeKind: graphKindForTemplate(cfg.template),
       q,
       b,
-      volume,
+      tradedVolume: 0,
+      liquidityDepth,
+      volume: 0,
+      pricingSource: "model_prior",
       priceHistory,
       escrowAddress: deriveEscrowAddress(marketId),
       createdAt,
@@ -250,7 +232,10 @@ export function createCustomPropMarket(
     creator,
     q: { yes: qArr[0], no: qArr[1] },
     b,
+    tradedVolume: 0,
+    liquidityDepth: 0,
     volume: 0,
+    pricingSource: "neutral",
     priceHistory: [{ t: createdAt, p: { yes: pNow[0], no: pNow[1] } }],
     escrowAddress: deriveEscrowAddress(marketId),
     createdAt,
@@ -305,9 +290,69 @@ export function createMicroMarket(
     },
     q: { yes: qArr[0], no: qArr[1] },
     b,
+    tradedVolume: 0,
+    liquidityDepth: 0,
     volume: 0,
+    pricingSource: "neutral",
     priceHistory: [{ t: createdAt, p: { yes: pNow[0], no: pNow[1] } }],
     escrowAddress: deriveEscrowAddress(marketId),
     createdAt,
   };
+}
+
+/**
+ * Re-seed LMSR opening q from TxLINE StablePrice (or labeled model prior).
+ * Does not mutate traded volume. Live StablePrice updates should call
+ * `setReferencePrices` instead to avoid silently moving the ledger.
+ */
+export function applyOddsToMarkets(markets: Market[], odds: OddsSnapshot): void {
+  const source: PricingSource =
+    odds.source === "stableprice" ? "stableprice" : odds.source === "neutral" ? "neutral" : "model_prior";
+  for (const m of markets) {
+    if (m.template === "match_result" && odds.matchResult) {
+      let { home, draw, away } = odds.matchResult;
+      if (!odds.participant1IsHome) {
+        const tmp = home;
+        home = away;
+        away = tmp;
+      }
+      const target = normalize([home, draw, away]);
+      const qArr = qFromPrices(target, m.b);
+      m.outcomes.forEach((o, i) => (m.q[o.id] = qArr[i]));
+      m.pricingSource = source;
+      m.referencePrices = { home, draw, away };
+      const p = ammPrices(qArr, m.b);
+      m.priceHistory = [
+        {
+          t: Math.floor(Date.now() / 1000),
+          p: Object.fromEntries(m.outcomes.map((o, i) => [o.id, p[i]])),
+          source: "exchange",
+        },
+      ];
+    }
+    if (m.template === "total_goals_over" && odds.over25) {
+      const target = normalize([odds.over25.over, odds.over25.under]);
+      const qArr = qFromPrices(target, m.b);
+      m.q.yes = qArr[0];
+      m.q.no = qArr[1];
+      m.pricingSource = source;
+      m.referencePrices = { yes: odds.over25.over, no: odds.over25.under };
+    }
+  }
+}
+
+/** Display-only reference marker — never mutates LMSR q / holdings. */
+export function setReferencePrices(
+  market: Market,
+  prices: Record<string, number>,
+  source: PricingSource = "stableprice",
+) {
+  market.referencePrices = { ...prices };
+  market.pricingSource = market.pricingSource ?? source;
+  market.priceHistory.push({
+    t: Math.floor(Date.now() / 1000),
+    p: { ...prices },
+    source: "reference",
+  });
+  if (market.priceHistory.length > 80) market.priceHistory.shift();
 }

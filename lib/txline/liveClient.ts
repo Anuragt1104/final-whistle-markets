@@ -106,6 +106,7 @@ function num(v: any): number {
 
 export class LiveTxlineSource implements TxlineSource {
   readonly mode = "live" as const;
+  private participant1IsHome = new Map<string, boolean>();
   private jwt?: string;
 
   constructor(private cfg: LiveConfig) {
@@ -155,7 +156,8 @@ export class LiveTxlineSource implements TxlineSource {
       const rows = (await res.json()) as any[];
       if (!Array.isArray(rows)) continue;
       for (const r of rows) {
-        const p1Home = !!r.Participant1IsHome;
+        if (typeof r.Participant1IsHome !== "boolean") continue;
+        const p1Home = r.Participant1IsHome;
         const f: NormalizedFixture = {
           fixtureId: String(r.FixtureId),
           competitionId: num(r.CompetitionId),
@@ -165,7 +167,9 @@ export class LiveTxlineSource implements TxlineSource {
           awayTeamId: p1Home ? num(r.Participant2Id) : num(r.Participant1Id),
           awayTeam: p1Home ? String(r.Participant2) : String(r.Participant1),
           kickoffTime: Math.floor(num(r.StartTime) / 1000), // ms -> s
+          participant1IsHome: p1Home,
         };
+        this.participant1IsHome.set(f.fixtureId, p1Home);
         byId.set(f.fixtureId, f);
       }
     }
@@ -187,7 +191,9 @@ export class LiveTxlineSource implements TxlineSource {
     const sorted = events.slice().sort((a, b) => num(b.Seq) - num(a.Seq));
     const latestWithStats = sorted.find((e) => e.Stats && typeof e.Stats === "object") ?? sorted[0];
     const stats = latestWithStats.Stats ?? {};
-    const p1Home = !!latestWithStats.Participant1IsHome;
+    const observedMapping = sorted.find((event) => typeof event.Participant1IsHome === "boolean")?.Participant1IsHome;
+    const p1Home = typeof observedMapping === "boolean" ? observedMapping : this.participant1IsHome.get(fixtureId);
+    if (typeof p1Home !== "boolean") return null;
 
     // Composite keys 1..8 (period 0). Odd = participant1, even = participant2.
     const g = (p1Key: number, p2Key: number) => ({
@@ -195,12 +201,33 @@ export class LiveTxlineSource implements TxlineSource {
       away: num(stats[p1Home ? p2Key : p1Key]),
     });
 
-    const statusFinal = events.some((e) => num(e.StatusId) === STATUS_FULL_TIME);
+    const statusFinal = events.some((e) => {
+      const sid = num(e.StatusId ?? e.statusId);
+      const period = num(e.Period ?? e.period);
+      const action = String(e.Action ?? e.action ?? "");
+      return sid === STATUS_FULL_TIME || sid === 100 || period === 100 || action === "game_finalised";
+    });
+    const finalEv = events.find((e) => {
+      const sid = num(e.StatusId ?? e.statusId);
+      const period = num(e.Period ?? e.period);
+      const action = String(e.Action ?? e.action ?? "");
+      return sid === STATUS_FULL_TIME || sid === 100 || period === 100 || action === "game_finalised";
+    });
     const byTs = events.slice().sort((a, b) => num(b.Ts) - num(a.Ts));
     const lastEventTs = num(byTs[0]?.Ts);
     const clockRunning = !!byTs[0]?.Clock?.Running;
     const clockEvent = byTs.find((e) => e.Clock && typeof e.Clock.Seconds === "number");
     const minute = clockEvent ? Math.round(num(clockEvent.Clock.Seconds) / 60) : statusFinal ? 90 : 0;
+
+    let finalitySource: ScoreState["finalitySource"];
+    if (finalEv) {
+      const action = String(finalEv.Action ?? finalEv.action ?? "");
+      const period = num(finalEv.Period ?? finalEv.period);
+      const sid = num(finalEv.StatusId ?? finalEv.statusId);
+      if (action === "game_finalised") finalitySource = "game_finalised";
+      else if (period === 100 || sid === 100) finalitySource = "period_100";
+      else finalitySource = "status_5";
+    }
 
     return {
       score: g(1, 2),
@@ -213,6 +240,8 @@ export class LiveTxlineSource implements TxlineSource {
       statusFinal,
       lastEventTs,
       clockRunning,
+      finalPeriod: finalEv ? num(finalEv.Period ?? finalEv.period) || (statusFinal ? 100 : undefined) : undefined,
+      finalitySource,
     };
   }
 
@@ -328,6 +357,87 @@ export class LiveTxlineSource implements TxlineSource {
       stopped = true;
       controller?.abort();
     };
+  }
+
+  async getOddsSnapshot(fixtureId: string): Promise<import("./source").OddsSnapshot | null> {
+    try {
+      const res = await this.get(`/api/odds/snapshot/${fixtureId}`);
+      if (!res.ok) return null;
+      const raw = (await res.json()) as any[];
+      if (!Array.isArray(raw) || raw.length === 0) {
+        const mapping = this.participant1IsHome.get(fixtureId);
+        if (typeof mapping !== "boolean") return null;
+        return {
+          fixtureId,
+          participant1IsHome: mapping,
+          matchResult: { home: 1 / 3, draw: 1 / 3, away: 1 / 3 },
+          over25: { over: 0.5, under: 0.5 },
+          source: "neutral",
+          raw: [],
+        };
+      }
+      const parsePct = (row: any): number[] | null => {
+        const pct = (row.Pct ?? []).map((x: string) => Number(x));
+        if (pct.length < 2 || pct.some((n: number) => !Number.isFinite(n))) return null;
+        const sum = pct.reduce((a: number, b: number) => a + b, 0);
+        if (sum <= 0) return null;
+        return pct.map((n: number) => n / sum);
+      };
+      // Prefer full-match 1X2 (MarketPeriod null) over half markets.
+      const oneX2 =
+        raw.find(
+          (r) =>
+            r.SuperOddsType === "1X2_PARTICIPANT_RESULT" &&
+            (r.MarketPeriod == null || r.MarketPeriod === ""),
+        ) ?? raw.find((r) => r.SuperOddsType === "1X2_PARTICIPANT_RESULT");
+      const ou =
+        raw.find(
+          (r) =>
+            r.SuperOddsType === "OVERUNDER_PARTICIPANT_GOALS" &&
+            String(r.MarketParameters ?? "").includes("line=2.5") &&
+            (r.MarketPeriod == null || r.MarketPeriod === ""),
+        ) ??
+        raw.find(
+          (r) =>
+            r.SuperOddsType === "OVERUNDER_PARTICIPANT_GOALS" &&
+            String(r.MarketParameters ?? "").includes("2.5"),
+        );
+      // Fixture-level home flag if present on any row.
+      const explicit = raw.find((r) => typeof r.Participant1IsHome === "boolean")?.Participant1IsHome;
+      const p1Home = typeof explicit === "boolean" ? explicit : this.participant1IsHome.get(fixtureId);
+      if (typeof p1Home !== "boolean") return null;
+      let matchResult: { home: number; draw: number; away: number } | undefined;
+      if (oneX2) {
+        const pct = parsePct(oneX2);
+        if (pct && pct.length >= 3) {
+          // PriceNames: part1, draw, part2 — map via Participant1IsHome later in applyOddsToMarkets
+          matchResult = { home: pct[0], draw: pct[1], away: pct[2] };
+        }
+      }
+      let over25: { over: number; under: number } | undefined;
+      if (ou) {
+        const pct = parsePct(ou);
+        if (pct && pct.length >= 2) {
+          const names: string[] = ou.PriceNames ?? ["over", "under"];
+          const overIdx = names.findIndex((n) => /over/i.test(n));
+          const underIdx = names.findIndex((n) => /under/i.test(n));
+          over25 = {
+            over: pct[overIdx >= 0 ? overIdx : 0],
+            under: pct[underIdx >= 0 ? underIdx : 1],
+          };
+        }
+      }
+      return {
+        fixtureId,
+        participant1IsHome: p1Home,
+        matchResult,
+        over25,
+        source: matchResult || over25 ? "stableprice" : "neutral",
+        raw,
+      };
+    } catch {
+      return null;
+    }
   }
 
   status(): TxlineStatusInfo {

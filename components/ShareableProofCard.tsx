@@ -39,8 +39,12 @@ export function ShareableProofCard({ receipt }: { receipt: ReceiptDTO }) {
           </div>
           <div className="flex justify-between gap-2">
             <span className="text-muted">Anchored</span>
-            <span className={receipt.rootAnchored ? "text-grass-300" : "text-whistle"}>
-              {receipt.rootAnchored ? "on-chain Txoracle" : "replay root"}
+            <span className={receipt.verificationState === "onchain_cpi_ok" ? "text-grass-300" : "text-whistle"}>
+              {receipt.verificationState === "onchain_cpi_ok"
+                ? "on-chain CPI"
+                : receipt.rootAnchored
+                  ? "TxLINE root (not CPI)"
+                  : "replay root"}
             </span>
           </div>
           <div className="flex justify-between gap-2">

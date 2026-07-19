@@ -1,13 +1,22 @@
 import { NextResponse } from "next/server";
-import { getStore } from "@/lib/store";
 import { portfolioDTO } from "@/lib/api";
+import { getExchangeRepository } from "@/lib/exchangeRepository";
+import { DEMO_IDENTITY_COOKIE, REPLAY_SESSION_COOKIE, demoIdentity, getRuntimeRegistry, readCookie } from "@/lib/runtime";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
-  const store = getStore();
-  const wallet = new URL(req.url).searchParams.get("wallet");
-  if (!wallet) return NextResponse.json({ error: "wallet is required" }, { status: 400 });
-  return NextResponse.json({ portfolio: portfolioDTO(store, wallet), version: store.version });
+  const requested = new URL(req.url).searchParams.get("wallet");
+  if (!requested) return NextResponse.json({ error: "wallet is required" }, { status: 400 });
+  const wallet = demoIdentity(readCookie(req, DEMO_IDENTITY_COOKIE), requested);
+  const registry = getRuntimeRegistry();
+  await registry.live.ensureLive();
+  const replay = registry.getReplay(readCookie(req, REPLAY_SESSION_COOKIE));
+  const store = replay?.store ?? registry.live;
+  const runtimeId = replay?.runtimeId ?? "live";
+  await getExchangeRepository().hydrate(store, runtimeId);
+  const response = NextResponse.json({ portfolio: portfolioDTO(store, wallet), version: store.version });
+  response.cookies.set(DEMO_IDENTITY_COOKIE, wallet, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 30 * 24 * 60 * 60 });
+  return response;
 }

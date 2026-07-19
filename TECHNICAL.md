@@ -4,12 +4,11 @@
 
 Final Whistle Markets is a **high-frequency sports exchange** — a Living Market
 Graph for the World Cup. The atomic action is **Trade** (buy *and* sell implied
-probabilities mid-match). TxLINE events reprice meso books, spawn streaming
-micro-nodes, and settle them the same JS turn they resolve. Meso markets settle
-from verifiable TxLINE Merkle proofs; with `SETTLEMENT_MODE=on_chain` the Keeper
-API also CPIs into Txoracle `validate_stat` via `lib/solana/settle.ts` and writes
-the Solana explorer tx onto the receipt (dual-rail: LMSR ledger + on-chain escrow
-demo, honestly labeled).
+probabilities mid-match). TxLINE events update match truth and spawn resolvable
+moment markets, but they never fabricate fills, volume, or exchange-price
+movement. Only committed LMSR trades move an open book. Meso markets settle
+from verifiable TxLINE Merkle proofs; the separately labeled devnet lifecycle
+demonstrates `settle_market` CPI into Txoracle `validate_stat` and escrow release.
 
 ## 2. Why TxLINE is required
 
@@ -35,15 +34,18 @@ Remove TxLINE and there are no fixtures, no live state, and nothing to settle.
                        └───────────────┬───────────────────────────┘
                                        │ NormalizedFixture, ScoreState, ProofResult
                                        ▼
-  ┌───────────────────────  Store (lib/store.ts) ─────────────────────────────┐
-  │  fixtures · markets · holdings · receipts · wallet balances · version(SSE)  │
-  │  live loader + 30s score poller        LMSR AMM (lib/amm.ts): buy/sell/price│
-  │  market factory (lib/markets.ts)       predicate engine (lib/predicate.ts)  │
-  │  settlement: proof → resolve → redeem  Merkle verify (lib/merkle.ts)        │
+  ┌────────────── Live runtime + private replay runtimes ────────────────────┐
+  │ ingestEvent → phase/intensity curator → persistent causal market DAG      │
+  │ canonical live never replaced · replay:<sessionId> isolated per browser   │
   └───────────────┬────────────────────────────────────────────┬──────────────┘
+                  │                                            │
+                  ▼                                            ▼
+       ExchangeRepository                           Settlement / Merkle
+       Postgres in Railway                          optional recorded CPI
+       markets · trades · positions · receipts
                   │ DTOs (lib/api.ts → lib/dto.ts)               │
                   ▼                                              ▼
-        Next.js API routes (app/api/*)                    SSE  /api/stream
+        Next.js API routes (app/api/*)             scoped deltas /api/stream
                   │                                              │
                   ▼                                              ▼
         React UI — lobby · match/trade · portfolio · keeper · receipts
@@ -52,11 +54,21 @@ Remove TxLINE and there are no fixtures, no live state, and nothing to settle.
         program/final_whistle_markets ──CPI──► TxLINE Txoracle.validateStat
 ```
 
-### Single Node process
-Frontend + backend are one Next.js (App Router) app. The store is a `globalThis`
-singleton (survives HMR, shared across route handlers) holding all live state; a
-30s poller refreshes in-play scores. This is why the app runs as a **long-lived
-Node server**, not per-request serverless.
+### Runtime and durability boundaries
+Frontend + backend are one long-lived Next.js Node service. A `RuntimeRegistry`
+owns one canonical `LiveMatchRuntime` and an isolated `ReplayRuntime` per
+HttpOnly replay-session cookie. Mutable exchange state is committed through an
+`ExchangeRepository`: Railway uses Postgres with runtime, market, account,
+position, trade, fixture, event, and replay-session records; local development
+can use the process-local adapter. Quotes carry a market revision and trades use
+an idempotent client order ID. Railway runs a single replica while the live
+ingestion leader is guarded by a PostgreSQL advisory lock.
+
+The browser receives a snapshot followed by runtime-scoped SSE envelopes.
+Ordinary events patch only the affected scoreboard, graph, market, trade, proof,
+or source-health topic. A recording checkpoint reduces every captured event in
+sequence but emits one terminal authoritative replay patch, preventing a burst
+from exposing mixed final-score/open-market UI.
 
 ## 4. Live TxLINE integration
 
@@ -90,9 +102,10 @@ sell Δ of i => proceeds = C(q) − C(q − Δ·e_i)
 
 Buying raises an outcome's price and lowers the others; the book is always
 liquid. Users hold **shares** with a cost basis; a winning share redeems at 1
-mock-USDC at settlement, a losing share at 0. Balances, holdings and P&L live in
-the store. Starting prices are seeded via `q = b·ln(p*)` and a synthetic price
-history drives the sparklines. Covered by `npm run test:predicate`.
+mock-USDC at settlement, a losing share at 0. Balances, holdings and P&L are
+persisted through the exchange repository. Starting prices are seeded from real
+StablePrice when returned; otherwise the UI explicitly labels the neutral/model
+prior. Historical events never seed fake volume or silently rewrite `q`.
 
 ## 6. Market predicate model
 
@@ -116,7 +129,8 @@ outcome. Five templates ship; unknown templates cannot be published.
 
 ## 7. Settlement flow
 
-1. Match reaches a final state → its markets become `settlement_ready`.
+1. An observed `game_finalised`/period `100` record, or legacy final status `5`,
+   supplies a real sequence and moves compatible markets to `settlement_ready`.
 2. A keeper POSTs `/api/markets/:id/settle` (permissionless).
 3. `store.settleMarket()` (serialized per market by an in-flight lock):
    - fetches the proof via `TxlineSource.getStatValidation()` (`statKey`/`statKey2`
@@ -134,9 +148,11 @@ outcome. Five templates ship; unknown templates cannot be published.
 4. Winners redeem via `/api/claim`, crediting their balance. Settlement is
    idempotent.
 
-**Dual-rail:** LMSR trading always settles the in-memory mock ledger. On-chain
-mode adds a parallel trustless escrow/CPI proof for judges — not a full LMSR
-on Solana rewrite.
+**Dual-rail:** LMSR trading settles the durable mock-USDC application ledger.
+The Mexico–England walkthrough verifies a local replay root and never claims a
+CPI. The separate USA–Belgium panel presents stored real explorer signatures
+for escrow initialization, deposit, non-authority settlement with
+`validate_stat` CPI, and winner claim.
 
 ## 8. Solana program
 
@@ -246,10 +262,21 @@ later locked+settled it YES. `npm run test:stream` (17 assertions) covers the
 parser, the home/away swap, and the full pipe using verbatim captured frames.
 
 ## 10. Demo & replay
-Replay mode (seeded, TxLINE-shaped log) is the zero-config default and powers an
-admin-only match simulator (`?admin=1`) for demoing the full loop without waiting
-on a live match. In the product itself there is no replay — finished matches show
-results + settle, live matches poll, upcoming show countdowns.
+
+The Replay Vault contains four versioned **captured TxLINE historical logs**.
+Each cassette preserves its fixture ID, normalized records, capture timestamp,
+final sequence, and raw-stream SHA-256. Starting one creates a private
+`replay:<sessionId>` namespace and cannot stop, clear, or replace the live
+runtime. Playback supports pause, step, reset, 1×/2×/4×/8×, and typed forward
+checkpoints for the Mexico–England recording story. Backward checkpoint jumps
+are rejected until reset so trades, positions, revisions, and graph lineage are
+never silently rewound.
+
+`timelineProjection.ts` removes raw connection/status noise, keeps the frame
+with the actual stat change, groups repeated VAR/card frames, maps the captured
+home/away relationship, and renders finality as `FT / PROOF READY`. Synthetic
+seed replay remains a separately labeled local fallback and is never presented
+as live or captured history.
 
 ## 11. Known limitations & feedback
 See **[RISKS.md](RISKS.md)**.

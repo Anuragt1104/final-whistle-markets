@@ -7,7 +7,7 @@ import { useWallet } from "./WalletProvider";
 import { postJson } from "./useApiData";
 import { StatusBadge, Spinner, Sparkline, ChangeChip, TickerPrice } from "./ui";
 import { formatCents, formatUsdc, formatVolume, formatPnl } from "@/lib/format";
-import type { MarketDTO, PositionDTO } from "@/lib/dto";
+import type { MarketDTO, PositionDTO, ReceiptDTO } from "@/lib/dto";
 
 const QUICK = [10, 25, 100];
 
@@ -21,13 +21,14 @@ export function MarketCard({
   const { wallet, connected, connect } = useWallet();
   const [selected, setSelected] = useState<string | null>(null);
   const [amount, setAmount] = useState<number>(25);
-  const [quote, setQuote] = useState<{ shares: number; cost: number; avgPrice: number } | null>(null);
+  const [quote, setQuote] = useState<{ shares: number; cost: number; avgPrice: number; revision: number; priceImpact: number; expiresAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [settledReceipt, setSettledReceipt] = useState<ReceiptDTO | null>(null);
 
-  const settled = market.status === "settled";
-  const canSettle = market.status === "settlement_ready" || market.status === "proof_pending";
+  const settled = market.status === "settled" || settledReceipt !== null;
+  const canSettle = !settledReceipt && (market.status === "settlement_ready" || market.status === "proof_pending");
 
   useEffect(() => {
     if (!msg && !err) return;
@@ -44,18 +45,19 @@ export function MarketCard({
     let cancelled = false;
     const t = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/trade?marketId=${market.marketId}&outcome=${selected}&amount=${amount}`,
-          { cache: "no-store" },
-        );
+        const res = await fetch("/api/trades/quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ marketId: market.marketId, wallet, outcome: selected, side: "buy", amount }),
+        });
         const j = await res.json();
-        if (!cancelled && res.ok) setQuote({ shares: j.shares, cost: j.cost, avgPrice: j.avgPrice });
+        if (!cancelled && res.ok) setQuote(j);
       } catch {
         /* ignore */
       }
     }, 180);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [selected, amount, market.marketId, market.tradable]);
+  }, [selected, amount, market.marketId, market.tradable, market.revision, wallet]);
 
   function labelFor(id: string) {
     if (id === "void") return "Voided — stakes refunded";
@@ -63,11 +65,12 @@ export function MarketCard({
   }
 
   async function buy() {
-    if (!wallet || !selected) return;
+    if (!wallet || !selected || !quote) return;
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const r = await postJson<{ shares: number }>("/api/trade", {
+      const r = await postJson<{ shares: number }>("/api/trades", {
         marketId: market.marketId, wallet, outcome: selected, side: "buy", amount,
+        expectedRevision: quote.revision, clientOrderId: crypto.randomUUID(),
       });
       setMsg(`Bought ${r.shares.toFixed(1)} ${labelFor(selected)} shares`);
       setSelected(null);
@@ -80,8 +83,12 @@ export function MarketCard({
     if (!wallet) return;
     setBusy(true); setErr(null);
     try {
-      const r = await postJson<{ cost: number }>("/api/trade", {
+      const sellQuote = await postJson<{ revision: number }>("/api/trades/quote", {
         marketId: market.marketId, wallet, outcome, side: "sell", shares,
+      });
+      const r = await postJson<{ cost: number }>("/api/trades", {
+        marketId: market.marketId, wallet, outcome, side: "sell", shares,
+        expectedRevision: sellQuote.revision, clientOrderId: crypto.randomUUID(),
       });
       setMsg(`Sold — received ${formatUsdc(Math.abs(r.cost))} mUSDC`);
     } catch (e: any) {
@@ -92,7 +99,8 @@ export function MarketCard({
   async function settle() {
     setBusy(true); setErr(null);
     try {
-      await postJson(`/api/markets/${market.marketId}/settle`, wallet ? { wallet } : {});
+      const result = await postJson<{ receipt?: ReceiptDTO }>(`/api/markets/${market.marketId}/settle`, wallet ? { wallet } : {});
+      if (result.receipt) setSettledReceipt(result.receipt);
     }
     catch (e: any) { setErr(e?.message ?? "Settlement failed"); }
     finally { setBusy(false); }
@@ -206,9 +214,11 @@ export function MarketCard({
             )}
           </div>
           {quote && (
-            <div className="mt-2 flex items-center justify-between text-xs text-chalk/50">
+            <div className="mt-2 grid grid-cols-2 gap-1 text-xs text-chalk/50">
               <span>≈ {quote.shares.toFixed(1)} shares @ avg {formatCents(quote.avgPrice)}</span>
-              <span>payout if win: <span className="text-grass-300">{formatUsdc(Math.round(quote.shares * 1_000_000))} mUSDC</span></span>
+              <span className="text-right">impact {(quote.priceImpact * 100).toFixed(2)}¢</span>
+              <span>quote revision {quote.revision}</span>
+              <span className="text-right">redeems: <span className="text-grass-300">{formatUsdc(Math.round(quote.shares * 1_000_000))}</span></span>
             </div>
           )}
         </div>
@@ -247,8 +257,8 @@ export function MarketCard({
       {settled && (
         <div className="mt-3 space-y-2 rounded-xl border border-grass-500/20 bg-grass-500/5 p-3">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-chalk/60">Result: <span className="font-semibold text-grass-300">{labelFor(market.winningOutcome!)}</span></span>
-            {market.settlementReceiptId && (
+            <span className="text-chalk/60">Result: <span className="font-semibold text-grass-300">{labelFor(market.winningOutcome ?? settledReceipt?.winningOutcome ?? "void")}</span></span>
+            {(market.settlementReceiptId || settledReceipt) && (
               <Link href={`/receipts/${market.marketId}`} className="text-grass-400 hover:underline">Proof receipt →</Link>
             )}
           </div>
@@ -264,11 +274,23 @@ export function MarketCard({
         </div>
       )}
 
-      {/* footer: volume */}
+      {/* footer: volume + pricing source */}
       <div className="mt-3 flex items-center justify-between border-t border-white/5 pt-2 text-[11px] text-chalk/40">
-        <span>Vol {formatVolume(market.volume)}</span>
+        <span>
+          Traded {formatVolume(market.volume)}
+          {market.pricingSource ? ` · ${market.pricingSource}` : ""}
+        </span>
         {!settled && !market.tradable && <span>trading closed</span>}
       </div>
+      {market.referencePrices && (
+        <p className="mt-1 text-[10px] text-chalk/35">
+          Consensus ref{" "}
+          {Object.entries(market.referencePrices)
+            .map(([k, v]) => `${k} ${(Number(v) * 100).toFixed(0)}¢`)
+            .join(" · ")}{" "}
+          (display only)
+        </p>
+      )}
 
       {msg && <p className="mt-2 text-xs text-grass-300">{msg}</p>}
       {err && <p className="mt-2 text-xs text-red-300">{err}</p>}

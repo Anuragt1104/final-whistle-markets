@@ -43,6 +43,7 @@ export class ReplayTxlineSource implements TxlineSource {
       awayTeamId: f.awayTeamId,
       awayTeam: f.awayTeam,
       kickoffTime: this.bootTime + f.kickoffOffsetMin * 60,
+      participant1IsHome: true,
     }));
   }
 

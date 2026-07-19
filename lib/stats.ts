@@ -159,11 +159,44 @@ export const GAME_STATE_LABEL: Record<number, string> = {
   19: "Postponed",
 };
 
+/** TxLINE finalisation records set statusId/period to 100 (game_finalised). */
+export const FINAL_PERIOD = 100;
+export const STATUS_FULL_TIME_LEGACY = 5;
+export const STATUS_FINALISED = 100;
+
 /** True for any game state that represents a settled / final match. */
 export function isFinalGameState(state: number): boolean {
-  return state === 5 || state === 10 || state === 11 || state === 12;
+  return state === 5 || state === 10 || state === 11 || state === 12 || state === STATUS_FINALISED;
+}
+
+/** Detect finality from a raw or normalized score event. */
+export function isFinalScoreEvent(ev: {
+  action?: string;
+  statusId?: number;
+  period?: number;
+  gameState?: number;
+}): boolean {
+  if (ev.action === "game_finalised") return true;
+  if (ev.statusId === STATUS_FULL_TIME_LEGACY || ev.statusId === STATUS_FINALISED) return true;
+  if (ev.period === FINAL_PERIOD) return true;
+  if (ev.gameState !== undefined && isFinalGameState(ev.gameState)) return true;
+  return false;
+}
+
+export type FinalitySource = "status_5" | "game_finalised" | "period_100" | "replay" | "synthetic";
+
+export function finalitySourceOf(ev: {
+  action?: string;
+  statusId?: number;
+  period?: number;
+}): FinalitySource | null {
+  if (ev.action === "game_finalised") return "game_finalised";
+  if (ev.period === FINAL_PERIOD || ev.statusId === STATUS_FINALISED) return "period_100";
+  if (ev.statusId === STATUS_FULL_TIME_LEGACY) return "status_5";
+  return null;
 }
 
 export function gameStateLabel(state: number): string {
+  if (state === STATUS_FINALISED) return "Final (game_finalised)";
   return GAME_STATE_LABEL[state] ?? `state#${state}`;
 }
