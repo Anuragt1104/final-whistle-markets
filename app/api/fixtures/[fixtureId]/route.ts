@@ -37,16 +37,18 @@ export async function GET(
       },
     )
     : [];
-  const timeline = (capturedTimeline.length ? capturedTimeline : (seed?.timeline ?? [])
-    .filter((e) => e.seq <= fixture.lastSeq)
-    .map((e) => ({
-      seq: e.seq,
-      minute: e.minute,
-      label: e.label,
-      gameState: e.gameState,
-      score: e.score,
-    })))
-    .reverse();
+  const timeline = capturedTimeline.length
+    ? capturedTimeline
+    : (seed?.timeline ?? [])
+      .filter((e) => e.seq <= fixture.lastSeq)
+      .map((e) => ({
+        seq: e.seq,
+        minute: e.minute,
+        label: e.label,
+        gameState: e.gameState,
+        score: e.score,
+      }))
+      .reverse();
 
   return NextResponse.json({
     fixture: fixtureDTO(store, fixture),

@@ -37,12 +37,19 @@ test("two viewers move one shared durable market with revision-safe fills", asyn
   await Promise.all([alice.close(), bob.close()]);
 });
 
-test("broadcast UI has no horizontal mobile overflow", async ({ page }) => {
+test("landing page explains the product and opens the real exchange", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: /THE MATCH CREATES THE MARKET/i })).toBeVisible();
+  await expect(page.getByText("TXLINE TELLS US WHAT HAPPENED")).toBeVisible();
+  await expect(page.getByText("TRADERS DECIDE WHAT IT IS WORTH")).toBeVisible();
+  await expect(page.getByText("PROOF RELEASES THE MONEY")).toBeVisible();
+  const landingOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(landingOverflow).toBeLessThanOrEqual(1);
+  await page.getByRole("link", { name: /ENTER LIVE EXCHANGE/i }).click();
+  await expect(page).toHaveURL(/\/exchange$/);
   await expect(page.locator(".featured-channel")).toBeVisible();
-  await expect(page.locator(".featured-channel h1")).not.toBeEmpty();
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(1);
+  const exchangeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(exchangeOverflow).toBeLessThanOrEqual(1);
 });
 
 test("judge story advances from trade to tamper-visible settlement evidence", async ({ page }) => {
@@ -65,9 +72,10 @@ test("judge story advances from trade to tamper-visible settlement evidence", as
   await page.getByLabel("Jump to replay moment").selectOption("game_finalised");
   await expect(eventSurface.getByText(/FULL TIME \/ PROOF READY/)).toBeVisible();
   await page.getByRole("button", { name: /Settle from TxLINE proof/i }).click();
-  await page.getByRole("link", { name: /Proof receipt/i }).click();
-
-  await expect(page).toHaveURL(/\/receipts\/[^/]+$/);
+  await Promise.all([
+    page.waitForURL(/\/receipts\/[^/]+$/, { timeout: 15_000 }),
+    page.getByRole("link", { name: /Proof receipt/i }).click(),
+  ]);
   await expect(page.getByRole("heading", { name: "SETTLEMENT PROOF THEATER" })).toBeVisible({ timeout: 20_000 });
   await page.getByTestId("tamper-proof").click();
   await expect(page.getByTestId("tamper-verdict")).toContainText("PROOF REJECTED AT PROVEN STATS");

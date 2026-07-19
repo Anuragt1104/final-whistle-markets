@@ -40,7 +40,7 @@ export default function MatchPage() {
   const select = useCallback((marketId: string) => setSelectedId(marketId), []);
   const positions = useMemo(() => (portfolio?.positions ?? []).filter((position) => position.fixtureId === fixtureId), [fixtureId, portfolio]);
 
-  if (error) return <div className="command-error"><strong>CHANNEL UNAVAILABLE</strong><p>{error}</p><Link href="/">Return to match board</Link></div>;
+  if (error) return <div className="command-error"><strong>CHANNEL UNAVAILABLE</strong><p>{error}</p><Link href="/exchange">Return to match board</Link></div>;
   if (!data) return <div className="channel-loader"><span /> TUNING EXCHANGE CHANNEL</div>;
 
   const fixture = data.fixture;
@@ -50,7 +50,7 @@ export default function MatchPage() {
 
   return (
     <div className="match-command">
-      <div className="match-utility"><Link href="/">← MATCH BOARD</Link><span>FIXTURE {fixture.fixtureId}</span><span>{fixture.txlineSource === "live" ? "AUTHENTICATED LIVE" : "CAPTURED REPLAY"}</span></div>
+      <div className="match-utility"><Link href="/exchange">← MATCH BOARD</Link><span>FIXTURE {fixture.fixtureId}</span><span>{fixture.txlineSource === "live" ? "AUTHENTICATED LIVE" : "CAPTURED REPLAY"}</span></div>
       <section className="command-scoreboard">
         <div className="scoreboard-team scoreboard-home"><small>HOME</small><strong>{fixture.homeTeam}</strong></div>
         <div className="scoreboard-score">

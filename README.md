@@ -75,7 +75,8 @@ captured logs ──► private replay:<sessionId>            ▼
 ```
 
 ### Surfaces
-- `/` — broadcast channel selector + featured exchange + four-match Replay Vault
+- `/` — cinematic product landing page and judge-ready value proposition
+- `/exchange` — broadcast channel selector + featured exchange + four-match Replay Vault
 - `/demo` — credential-free TxLINE cassette selection hub
 - `/matches/[id]` — **Living Market Graph** + event rail + fixed trade dock + trust rail
 - `/analytics` — exchange pulse

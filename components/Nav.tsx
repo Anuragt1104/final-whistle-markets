@@ -11,7 +11,7 @@ import { formatUsdc } from "@/lib/format";
 import type { SourceStatusDTO, PortfolioDTO } from "@/lib/dto";
 
 const LINKS = [
-  { href: "/", label: "Exchange" },
+  { href: "/exchange", label: "Exchange" },
   { href: "/demo", label: "Replay Vault" },
   { href: "/portfolio", label: "Positions" },
   { href: "/receipts", label: "Trust Console" },
@@ -37,7 +37,7 @@ export function Nav() {
 
         <nav className="desktop-command-links">
           {LINKS.map((l) => {
-            const active = l.href === "/" ? pathname === "/" : pathname.startsWith(l.href);
+            const active = pathname.startsWith(l.href);
             return (
               <Link
                 key={l.href}

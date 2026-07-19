@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Nav } from "./Nav";
 
 const MOBILE_LINKS = [
-  { href: "/", label: "Markets", glyph: "M" },
+  { href: "/exchange", label: "Markets", glyph: "M" },
   { href: "/demo", label: "Replays", glyph: "R" },
   { href: "/portfolio", label: "Positions", glyph: "P" },
   { href: "/receipts", label: "Proofs", glyph: "V" },
