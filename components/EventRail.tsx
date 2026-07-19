@@ -2,7 +2,7 @@ import clsx from "clsx";
 
 export interface TimelineEvent {
   seq: number;
-  minute: number;
+  minute: number | null;
   label: string;
   action?: string;
   participant?: number;
@@ -20,12 +20,12 @@ export function EventRail({ events }: { events: TimelineEvent[] }) {
         {events.length === 0 && (
           <div className="event-empty">Waiting for the first observed TxLINE sequence.</div>
         )}
-        {events.map((event, index) => (
+        {events.map((event) => (
           <div
             className={clsx("rail-event", event.action && `rail-${event.action}`)}
-            key={`${event.seq}-${index}`}
+            key={event.seq}
           >
-            <time>{event.minute}&apos;</time>
+            <time>{event.minute === null ? "FT" : `${event.minute}'`}</time>
             <span className="rail-pin" />
             <div>
               <strong>{event.label}</strong>

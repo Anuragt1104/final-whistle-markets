@@ -129,8 +129,10 @@ export class HistoricalReplaySource implements TxlineSource {
       validation,
       mainRoot,
       anchored: false,
-      source: "historical",
-      endpoint: `cassette:${this.cassette.fixtureId}#generated`,
+      source: "replay",
+      endpoint: `replay://scores/stat-validation?fixtureId=${args.fixtureId}&seq=${args.seq}&statKey=${args.statKey}${
+        args.statKey2 !== undefined ? `&statKey2=${args.statKey2}` : ""
+      }`,
     };
   }
 

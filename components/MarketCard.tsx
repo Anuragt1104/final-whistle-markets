@@ -7,7 +7,7 @@ import { useWallet } from "./WalletProvider";
 import { postJson } from "./useApiData";
 import { StatusBadge, Spinner, Sparkline, ChangeChip, TickerPrice } from "./ui";
 import { formatCents, formatUsdc, formatVolume, formatPnl } from "@/lib/format";
-import type { MarketDTO, PositionDTO } from "@/lib/dto";
+import type { MarketDTO, PositionDTO, ReceiptDTO } from "@/lib/dto";
 
 const QUICK = [10, 25, 100];
 
@@ -25,9 +25,10 @@ export function MarketCard({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [settledReceipt, setSettledReceipt] = useState<ReceiptDTO | null>(null);
 
-  const settled = market.status === "settled";
-  const canSettle = market.status === "settlement_ready" || market.status === "proof_pending";
+  const settled = market.status === "settled" || settledReceipt !== null;
+  const canSettle = !settledReceipt && (market.status === "settlement_ready" || market.status === "proof_pending");
 
   useEffect(() => {
     if (!msg && !err) return;
@@ -98,7 +99,8 @@ export function MarketCard({
   async function settle() {
     setBusy(true); setErr(null);
     try {
-      await postJson(`/api/markets/${market.marketId}/settle`, wallet ? { wallet } : {});
+      const result = await postJson<{ receipt?: ReceiptDTO }>(`/api/markets/${market.marketId}/settle`, wallet ? { wallet } : {});
+      if (result.receipt) setSettledReceipt(result.receipt);
     }
     catch (e: any) { setErr(e?.message ?? "Settlement failed"); }
     finally { setBusy(false); }
@@ -255,8 +257,8 @@ export function MarketCard({
       {settled && (
         <div className="mt-3 space-y-2 rounded-xl border border-grass-500/20 bg-grass-500/5 p-3">
           <div className="flex items-center justify-between text-sm">
-            <span className="text-chalk/60">Result: <span className="font-semibold text-grass-300">{labelFor(market.winningOutcome!)}</span></span>
-            {market.settlementReceiptId && (
+            <span className="text-chalk/60">Result: <span className="font-semibold text-grass-300">{labelFor(market.winningOutcome ?? settledReceipt?.winningOutcome ?? "void")}</span></span>
+            {(market.settlementReceiptId || settledReceipt) && (
               <Link href={`/receipts/${market.marketId}`} className="text-grass-400 hover:underline">Proof receipt →</Link>
             )}
           </div>

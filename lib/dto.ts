@@ -11,6 +11,7 @@ import type {
   SettlementReceipt,
 } from "./types";
 import type { CuratorDecision, NewsSignal } from "./marketCurator";
+import type { ProjectedTimelineEvent } from "./timelineProjection";
 
 export type FixtureCategory = "upcoming" | "live" | "finished";
 
@@ -248,5 +249,6 @@ export interface ExchangeEventDTO {
     source?: SourceStatusDTO;
     curator?: CuratorDecision | null;
     news?: NewsSignal[];
+    timelineEvent?: ProjectedTimelineEvent;
   };
 }

@@ -7,6 +7,7 @@ import { getStore } from "../lib/store";
 import { applyOddsToMarkets } from "../lib/markets";
 import type { OddsSnapshot } from "../lib/txline/source";
 import type { MatchEvent } from "../lib/types";
+import { verifyValidationInBrowser } from "../lib/merkleBrowser";
 
 let passed = 0;
 let failed = 0;
@@ -87,6 +88,15 @@ async function main() {
   assert("finalSeq set", (f?.finalSeq ?? 0) >= 1);
   assert("finalitySource", f?.finalitySource === "game_finalised" || f?.finalitySource === "period_100" || f?.finalitySource === "status_5");
   assert("settlement_ready markets", store.marketsForFixture("18192996").some((m) => m.status === "settlement_ready"));
+  const settlement = await store.settleMarket(mr!.marketId);
+  const receipt = settlement.receipt;
+  assert("replay receipt is labeled local Merkle verification", receipt?.verificationState === "replay_merkle_ok" && receipt.proofSource === "replay");
+  const storedValidation = JSON.stringify(receipt!.validation);
+  const tamperedValidation = structuredClone(receipt!.validation);
+  tamperedValidation.statToProve.value += 3;
+  const tampered = await verifyValidationInBrowser(tamperedValidation, receipt!.merkleRoot);
+  assert("tampered stat fails at the first proof stage", !tampered.ok && !tampered.stage1StatToEvent);
+  assert("tamper check never mutates the stored receipt", JSON.stringify(receipt!.validation) === storedValidation);
 
   console.log("\nAtomic replay switching:");
   await store.startJudgeDemo("18202701");

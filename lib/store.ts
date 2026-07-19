@@ -127,6 +127,8 @@ export class Store {
   /** Event-keyed price jumps for the volatility / trade tape. */
   priceJumps: PriceJump[] = [];
   version = 0;
+  private eventBatchDepth = 0;
+  private eventBatchChanged = false;
   liveLoading = false;
   liveError: string | null = null;
   private subscribers = new Set<(v: number) => void>();
@@ -173,12 +175,12 @@ export class Store {
     timer: null as NodeJS.Timeout | null,
   };
 
-  constructor() {
+  constructor({ bootstrap = true }: { bootstrap?: boolean } = {}) {
     this.source = createTxlineSource(this.bootTime);
-    if (this.source.mode === "live") {
+    if (this.source.mode === "live" && bootstrap) {
       this.liveLoading = true;
       void this.ensureLive();
-    } else {
+    } else if (this.source.mode !== "live") {
       this.seed();
     }
   }
@@ -571,6 +573,30 @@ export class Store {
 
   private bump(change: StoreChange = { topic: "state" }) {
     this.version++;
+    if (this.eventBatchDepth > 0) {
+      this.eventBatchChanged = true;
+      return;
+    }
+    getEventHub().publish(this.runtimeId, change);
+    for (const cb of this.subscribers) {
+      try {
+        cb(this.version);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Reduce all replay frames in order, then publish one authoritative patch. */
+  beginEventBatch() {
+    this.eventBatchDepth++;
+  }
+
+  endEventBatch(change: StoreChange) {
+    if (this.eventBatchDepth === 0) return;
+    this.eventBatchDepth--;
+    if (this.eventBatchDepth > 0 || !this.eventBatchChanged) return;
+    this.eventBatchChanged = false;
     getEventHub().publish(this.runtimeId, change);
     for (const cb of this.subscribers) {
       try {
@@ -603,6 +629,9 @@ export class Store {
   positionsForWallet(wallet: string): Position[] {
     return [...this.positions.values()].filter((p) => p.wallet === wallet && p.shares > 1e-9);
   }
+  recentEventsFor(fixtureId: string): MatchEvent[] {
+    return [...(this.recentEvents.get(fixtureId) ?? [])].reverse();
+  }
   getReceipt(id: string) {
     return this.receipts.get(id);
   }
@@ -615,7 +644,7 @@ export class Store {
 
   fixtureCategory(f: Fixture): FixtureCategory {
     if (f.fixtureId === "tournament") return "upcoming";
-    if (isFinalGameState(f.gameState) || f.status === "final") return "finished";
+    if ((f.finalSeq ?? 0) >= 1 || isFinalGameState(f.gameState) || f.status === "final") return "finished";
     if (f.status === "live" || (f.gameState >= 2 && !isFinalGameState(f.gameState))) return "live";
     return "upcoming";
   }
@@ -1085,7 +1114,7 @@ export class Store {
     market.settlementReceiptId = receiptId;
     if (verificationState === "onchain_cpi_ok") this.settleErrors.delete(marketId);
     this.reconcileParlaysForMarket(marketId);
-    this.bump();
+    this.bump({ topic: "proof", fixtureId: fixture.fixtureId, marketId: market.marketId, material: true });
     return { ok: true, receipt, status: "settled" };
   }
 
@@ -1242,7 +1271,9 @@ export class Store {
     this.recentEvents.set(ev.fixtureId, ring);
     this.lastProcessedSeq.set(ev.fixtureId, ev.seq);
     const materialActions = new Set(["goal", "penalty", "var", "var_end", "red_card", "sending_off", "yellow_card", "corner", "halftime_finalised", "game_finalised"]);
-    const topologyChanged = lockedNow.length > 0 || this.marketsForFixture(ev.fixtureId).some((market) => market.micro?.openedSeq === ev.seq);
+    const topologyChanged = isFinalScoreEvent(ev)
+      || lockedNow.length > 0
+      || this.marketsForFixture(ev.fixtureId).some((market) => market.micro?.openedSeq === ev.seq);
     this.bump({
       topic: topologyChanged ? "graph" : "scoreboard",
       fixtureId: ev.fixtureId,

@@ -67,7 +67,22 @@ export function useApiData<T>(path: string | null): ApiResult<T> {
       if (path.startsWith("/api/fixtures/") && patch.fixture && current.fixture?.fixtureId === event.fixtureId) {
         const markets = patch.markets
           ?? (patch.market ? (current.markets ?? []).map((market: any) => market.marketId === patch.market?.marketId ? patch.market : market) : current.markets);
-        return { ...current, fixture: { ...current.fixture, ...patch.fixture }, markets, curator: patch.curator ?? current.curator, news: patch.news ?? current.news };
+        const timeline = patch.timelineEvent
+          ? [patch.timelineEvent, ...(current.timeline ?? []).filter((item: any) => !(
+            item.action === patch.timelineEvent?.action
+            && item.minute === patch.timelineEvent?.minute
+            && item.participant === patch.timelineEvent?.participant
+          ))].slice(0, 80)
+          : current.timeline;
+        return {
+          ...current,
+          fixture: { ...current.fixture, ...patch.fixture },
+          markets,
+          timeline,
+          replay: patch.replay ?? current.replay,
+          curator: patch.curator ?? current.curator,
+          news: patch.news ?? current.news,
+        };
       }
       if (path === "/api/demo" && patch.replay) return { ...current, demo: patch.replay };
       return current;

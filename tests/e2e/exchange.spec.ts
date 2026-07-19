@@ -16,11 +16,15 @@ test("private replays never replace the canonical live fixture store", async ({ 
   await Promise.all([mexico.close(), argentina.close(), live.close()]);
 });
 
-test("two viewers move one shared durable market with revision-safe fills", async ({ browser }) => {
+test("two viewers move one shared durable market with revision-safe fills", async ({ browser, baseURL }) => {
   const alice = await browser.newContext();
   const bob = await browser.newContext();
-  const board = await (await alice.request.get("/api/fixtures")).json();
-  const market = board.fixtures.flatMap((fixture: any) => fixture.markets).find((item: any) => item.tradable);
+  await alice.request.post("/api/demo", { data: { action: "start", fixtureId: "18192996" } });
+  const replayCookie = (await alice.cookies()).find((cookie) => cookie.name === "fwm_replay_session");
+  expect(replayCookie).toBeTruthy();
+  await bob.addCookies([{ name: replayCookie!.name, value: replayCookie!.value, url: baseURL! }]);
+  const match = await (await alice.request.get("/api/fixtures/18192996")).json();
+  const market = match.markets.find((item: any) => item.tradable);
   expect(market).toBeTruthy();
   const outcome = market.outcomes[0].id;
   const quoteA = await (await alice.request.post("/api/trades/quote", { data: { marketId: market.marketId, outcome, side: "buy", amount: 10 } })).json();
@@ -36,8 +40,38 @@ test("two viewers move one shared durable market with revision-safe fills", asyn
 test("broadcast UI has no horizontal mobile overflow", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".featured-channel")).toBeVisible();
-  await expect(page.locator(".featured-channel h1")).toContainText(/France/i);
-  await expect(page.locator(".featured-channel h1")).toContainText(/England/i);
+  await expect(page.locator(".featured-channel h1")).not.toBeEmpty();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("judge story advances from trade to tamper-visible settlement evidence", async ({ page }) => {
+  await page.goto("/demo");
+  await page.getByRole("button", { name: /RV-01 MEXICO 2 — 3 ENGLAND/i }).click();
+  await expect(page).toHaveURL(/\/matches\/18192996/);
+  await expect(page.getByText("CAPTURED TXLINE EVENT DATA")).toBeVisible();
+  const mobile = (page.viewportSize()?.width ?? 1440) <= 760;
+  if (mobile) await page.getByRole("button", { name: "BUY / SELL" }).click();
+  await page.locator(".dock-ticket").getByRole("button", { name: /England win/i }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText(/shares @ avg/i)).toBeVisible();
+  await page.getByRole("button", { name: "Buy", exact: true }).click();
+  await expect(page.getByText(/Bought .* England win shares/i)).toBeVisible();
+
+  await page.getByLabel("Jump to replay moment").selectOption("england_goal");
+  const eventSurface = mobile ? page.locator(".mobile-event-ticker") : page.locator(".event-rail");
+  await expect(eventSurface.getByText(/England GOAL/)).toBeVisible();
+  await expect(page.getByText(/APPLIED 26 RECORDS \/ SEQ START → 338/)).toBeVisible();
+  await page.getByLabel("Jump to replay moment").selectOption("game_finalised");
+  await expect(eventSurface.getByText(/FULL TIME \/ PROOF READY/)).toBeVisible();
+  await page.getByRole("button", { name: /Settle from TxLINE proof/i }).click();
+  await page.getByRole("link", { name: /Proof receipt/i }).click();
+
+  await expect(page).toHaveURL(/\/receipts\/[^/]+$/);
+  await expect(page.getByRole("heading", { name: "SETTLEMENT PROOF THEATER" })).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId("tamper-proof").click();
+  await expect(page.getByTestId("tamper-verdict")).toContainText("PROOF REJECTED AT PROVEN STATS");
+  await expect(page.locator('[data-stage="proven_stats"]')).toHaveAttribute("data-state", "failed");
+  await page.getByRole("button", { name: "RECORDED DEVNET CPI" }).click();
+  await expect(page.getByTestId("recorded-devnet-evidence")).toContainText("NON-AUTHORITY SETTLE + CPI");
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { listDemoCassettes } from "@/lib/seed/cassettes";
 import { getRuntimeRegistry, REPLAY_SESSION_COOKIE } from "@/lib/runtime";
+import type { ReplayCheckpointId } from "@/lib/replayCheckpoints";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -24,6 +25,7 @@ export async function POST(req: Request) {
     speed?: number;
     steps?: number;
     fixtureId?: string;
+    checkpointId?: string;
   };
   const action = body.action ?? "status";
   try {
@@ -39,6 +41,11 @@ export async function POST(req: Request) {
       case "step": {
         if (!replay) throw new Error("Replay session not started");
         const r = await replay.step(body.steps ?? 1);
+        return NextResponse.json({ ok: true, ...r, demo: replay.state(), runtimeId: replay.runtimeId });
+      }
+      case "advance_to_checkpoint": {
+        if (!replay) throw new Error("Replay session not started");
+        const r = await replay.advanceToCheckpoint(String(body.checkpointId ?? "") as ReplayCheckpointId);
         return NextResponse.json({ ok: true, ...r, demo: replay.state(), runtimeId: replay.runtimeId });
       }
       case "play": {

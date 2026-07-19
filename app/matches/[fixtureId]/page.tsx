@@ -13,6 +13,7 @@ import { ReplayControls } from "@/components/ReplayControls";
 import { countdown } from "@/lib/format";
 import type { FixtureDTO, MarketDTO, PositionDTO, ReplayStateDTO } from "@/lib/dto";
 import type { CuratorDecision, NewsSignal } from "@/lib/marketCurator";
+import type { ReplayCheckpoint } from "@/lib/replayCheckpoints";
 
 interface MatchResponse {
   fixture: FixtureDTO;
@@ -22,13 +23,19 @@ interface MatchResponse {
   replay: ReplayStateDTO;
   curator: CuratorDecision | null;
   news: NewsSignal[];
+  replayMeta: {
+    capturedAt: string;
+    hash: string;
+    checkpoints: ReplayCheckpoint[];
+    stablePriceAvailable: boolean;
+  } | null;
 }
 
 export default function MatchPage() {
   const { fixtureId } = useParams<{ fixtureId: string }>();
   const { wallet } = useWallet();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { data, error } = useApiData<MatchResponse>(`/api/fixtures/${fixtureId}`);
+  const { data, error, refetch } = useApiData<MatchResponse>(`/api/fixtures/${fixtureId}`);
   const { data: portfolio } = useApiData<{ positions: PositionDTO[]; balance: number }>(wallet ? `/api/positions?wallet=${wallet}` : null);
   const select = useCallback((marketId: string) => setSelectedId(marketId), []);
   const positions = useMemo(() => (portfolio?.positions ?? []).filter((position) => position.fixtureId === fixtureId), [fixtureId, portfolio]);
@@ -61,10 +68,10 @@ export default function MatchPage() {
       </section>
 
       <div className="mobile-event-ticker">
-        {(data.timeline.length ? data.timeline.slice(0, 12) : [{ seq: 0, minute: 0, label: "AWAITING OBSERVED EVENT", score: { home: 0, away: 0 } }]).map((event) => <span key={event.seq}>{event.minute}&apos; {event.label}</span>)}
+        {(data.timeline.length ? data.timeline.slice(0, 12) : [{ seq: 0, minute: 0, label: "AWAITING OBSERVED EVENT", score: { home: 0, away: 0 } }]).map((event) => <span key={event.seq}>{event.minute === null ? "FT" : `${event.minute}'`} {event.label}</span>)}
       </div>
 
-      {data.hasReplay && fixture.txlineSource === "replay" && <ReplayControls fixtureId={fixture.fixtureId} replay={data.replay} />}
+      {data.hasReplay && fixture.txlineSource === "replay" && <ReplayControls fixtureId={fixture.fixtureId} replay={data.replay} currentSeq={fixture.lastSeq} meta={data.replayMeta} onCheckpointApplied={refetch} />}
 
       <section className="intelligence-strip" aria-label="Market curator status">
         <div><small>CURATOR</small><strong>{data.curator ? data.curator.context.phase.replaceAll("_", " ") : "ARMED / AWAITING EVENT"}</strong></div>

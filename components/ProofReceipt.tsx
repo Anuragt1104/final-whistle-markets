@@ -12,6 +12,7 @@ import { useWallet } from "./WalletProvider";
 import { postJson } from "./useApiData";
 import type { MerkleNode } from "@/lib/types";
 import type { ReceiptDTO } from "@/lib/dto";
+import { SettlementPipeline } from "./SettlementPipeline";
 
 const VALIDATION_LABEL: Record<string, string> = {
   replay_merkle_ok: "Replay · local Merkle check",
@@ -92,6 +93,8 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
         </div>
       </div>
 
+      <SettlementPipeline receipt={receipt} />
+
       <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
         <div className="space-y-4">
 
@@ -115,7 +118,7 @@ export function ProofReceipt({ receipt }: { receipt: ReceiptDTO }) {
       <Section title="TxLINE proof chain">
         <div className="grid gap-2 sm:grid-cols-2">
           <Field label="Proof source">
-            {receipt.proofSource === "live" ? "TxLINE live API" : "TxLINE-shaped replay"}
+            {receipt.proofSource === "live" ? "TxLINE live API" : receipt.proofSource === "historical" ? "TxLINE historical API" : "Captured TxLINE history + deterministic replay proof"}
           </Field>
           <Field label="Batch root from Txoracle API?">
             {receipt.rootAnchored ? (

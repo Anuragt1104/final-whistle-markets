@@ -408,6 +408,8 @@ export interface DemoCassette {
     matchResult?: { home: number; draw: number; away: number };
     over25?: { over: number; under: number };
     participant1IsHome?: boolean;
+    pricingSource?: PricingSource;
+    note?: string;
   };
   proofRefs?: Record<string, ScoresStatValidation>;
   provenance: {

@@ -3,6 +3,7 @@ import { Store, getStore } from "./store";
 import { getDemoCassette } from "./seed/cassettes";
 import type { MatchEvent } from "./types";
 import { getExchangeRepository } from "./exchangeRepository";
+import { replayCheckpoint, type AdvanceToCheckpointResult, type ReplayCheckpointId } from "./replayCheckpoints";
 
 export type RuntimeId = "live" | `replay:${string}`;
 
@@ -13,7 +14,7 @@ export class ReplayRuntime {
   readonly runtimeId: RuntimeId;
   readonly store: Store;
 
-  constructor(readonly sessionId: string, store = new Store()) {
+  constructor(readonly sessionId: string, store = new Store({ bootstrap: false })) {
     this.runtimeId = `replay:${sessionId}`;
     this.store = store;
     this.store.setRuntimeId(this.runtimeId);
@@ -34,6 +35,47 @@ export class ReplayRuntime {
     const result = await this.store.stepJudgeDemo(steps);
     await getExchangeRepository().recordReplay(this.runtimeId, this.state()).catch(() => undefined);
     return result;
+  }
+
+  async advanceToCheckpoint(checkpointId: ReplayCheckpointId): Promise<AdvanceToCheckpointResult> {
+    const state = this.state();
+    if (!state.fixtureId) throw new Error("Replay session not started");
+    const checkpoint = replayCheckpoint(state.fixtureId, checkpointId);
+    if (!checkpoint) throw new Error(`Checkpoint ${checkpointId} is not available for fixture ${state.fixtureId}`);
+    if (checkpoint.cursor < state.cursor) {
+      throw new Error("Checkpoint is behind the current replay cursor — rewind before advancing");
+    }
+
+    getReplayScheduler().pause(this);
+    const cassette = getDemoCassette(state.fixtureId);
+    const fromCursor = state.cursor;
+    const fromSeq = fromCursor > 0 ? cassette?.events[fromCursor - 1]?.seq ?? null : null;
+    const appliedEvents = checkpoint.cursor - fromCursor;
+    let advanced = { cursor: fromCursor, finished: state.finished };
+    if (appliedEvents > 0) {
+      this.store.beginEventBatch();
+      try {
+        advanced = await this.store.stepJudgeDemo(appliedEvents);
+      } finally {
+        this.store.endEventBatch({
+          topic: "replay",
+          fixtureId: state.fixtureId,
+          seq: checkpoint.seq,
+          material: true,
+        });
+      }
+      await getExchangeRepository().recordReplay(this.runtimeId, this.state()).catch(() => undefined);
+    }
+
+    return {
+      checkpoint,
+      fromCursor,
+      toCursor: advanced.cursor,
+      fromSeq,
+      toSeq: checkpoint.seq,
+      appliedEvents,
+      finished: advanced.finished,
+    };
   }
 
   play(speed?: number) {

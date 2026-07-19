@@ -3,6 +3,7 @@ import { fixtureDTO, marketDTO, sourceStatusDTO } from "@/lib/api";
 import { REPLAY_SESSION_COOKIE, getRuntimeRegistry, readCookie } from "@/lib/runtime";
 import type { Store } from "@/lib/store";
 import { getNewsMonitor } from "@/lib/newsSignals";
+import { projectCapturedTimeline } from "@/lib/timelineProjection";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -18,7 +19,18 @@ function wireEvent(store: Store, event: ExchangeEvent) {
       patch.fixture = fixtureState;
       patch.curator = store.curatorDecisionFor(event.fixtureId) ?? null;
       patch.news = getNewsMonitor().signalsForFixture(fixture).slice(0, 5);
-      if (event.topic === "graph") patch.markets = store.marketsForFixture(event.fixtureId).map((market) => marketDTO(store, market));
+      const timelineEvent = projectCapturedTimeline(store.recentEventsFor(event.fixtureId), {
+        homeTeam: fixture.homeTeam,
+        awayTeam: fixture.awayTeam,
+        participant1IsHome: true,
+      })[0];
+      if (timelineEvent) patch.timelineEvent = timelineEvent;
+      // Replay controls can apply many score frames in one server turn. React
+      // may batch those SSE messages, so the terminal replay envelope carries
+      // the resulting market snapshot as the authoritative checkpoint result.
+      if (event.topic === "graph" || event.topic === "replay") {
+        patch.markets = store.marketsForFixture(event.fixtureId).map((market) => marketDTO(store, market));
+      }
     }
   }
   if (event.marketId) {
@@ -32,8 +44,11 @@ function wireEvent(store: Store, event: ExchangeEvent) {
 
 export async function GET(req: Request) {
   const registry = getRuntimeRegistry();
-  await registry.live.ensureLive();
   const replay = registry.getReplay(readCookie(req, REPLAY_SESSION_COOKIE));
+  // A private replay is already a complete, credential-free runtime. Waiting
+  // for the upstream live bootstrap here delayed its SSE subscription long
+  // enough to miss fast judge-control actions immediately after navigation.
+  if (!replay) await registry.live.ensureLive();
   const runtimeId = replay?.runtimeId ?? "live";
   const store = replay?.store ?? registry.live;
   const hub = getEventHub();

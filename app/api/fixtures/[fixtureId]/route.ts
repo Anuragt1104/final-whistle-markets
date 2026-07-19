@@ -5,6 +5,8 @@ import { getSeedFixture } from "@/lib/seed/fixtures";
 import { getDemoCassette } from "@/lib/seed/cassettes";
 import { getExchangeRepository } from "@/lib/exchangeRepository";
 import { getNewsMonitor } from "@/lib/newsSignals";
+import { projectCapturedTimeline } from "@/lib/timelineProjection";
+import { listReplayCheckpoints } from "@/lib/replayCheckpoints";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -25,18 +27,16 @@ export async function GET(
   // Reveal only the timeline events that have already occurred (no spoilers).
   const seed = getSeedFixture(fixture.fixtureId);
   const cassette = getDemoCassette(fixture.fixtureId);
-  const capturedTimeline = (cassette?.events ?? [])
-    .filter((event) => event.seq <= fixture.lastSeq)
-    .filter((event) => event.action !== "update" || event.seq % 50 === 0)
-    .map((event) => ({
-      seq: event.seq,
-      minute: Math.round(event.clockSec / 60),
-      label: event.action.replaceAll("_", " ").toUpperCase(),
-      action: event.action,
-      participant: event.participant,
-      gameState: event.gameState,
-      score: { home: event.stats[1] ?? 0, away: event.stats[2] ?? 0 },
-    }));
+  const capturedTimeline = cassette
+    ? projectCapturedTimeline(
+      cassette.events.filter((event) => event.seq <= fixture.lastSeq),
+      {
+        homeTeam: cassette.homeTeam,
+        awayTeam: cassette.awayTeam,
+        participant1IsHome: cassette.referenceOdds?.participant1IsHome ?? true,
+      },
+    )
+    : [];
   const timeline = (capturedTimeline.length ? capturedTimeline : (seed?.timeline ?? [])
     .filter((e) => e.seq <= fixture.lastSeq)
     .map((e) => ({
@@ -57,6 +57,13 @@ export async function GET(
     timeline,
     hasReplay: !!seed || !!cassette,
     replay: cassette && store.source.mode === "replay" ? store.judgeDemoState() : store.replayState(),
+    replayMeta: cassette ? {
+      capturedAt: cassette.provenance.capturedAt,
+      hash: cassette.provenance.rawStreamSha256,
+      checkpoints: listReplayCheckpoints(cassette.fixtureId),
+      stablePriceAvailable: cassette.referenceOdds?.matchResult !== undefined
+        && cassette.referenceOdds.pricingSource === "stableprice",
+    } : null,
     version: store.version,
   });
 }
